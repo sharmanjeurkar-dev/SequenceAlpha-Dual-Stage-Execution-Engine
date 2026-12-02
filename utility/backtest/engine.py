@@ -112,8 +112,8 @@ def is_predictions_cache_stale(cache_path=OUTPUT_CACHE_PATH, checkpoint_dir="mod
 
 
 def build_nifty_regime_map(
-    benchmark_path="Data/historical_data/data/NSE_NIFTY50-INDEX.parquet",
-    nasdaq_path="Data/historical_data/data/NASDAQ_NDX-INDEX.parquet",
+    benchmark_path=os.path.join(HISTORICAL_DATA_PATH, "NSE_NIFTY50-INDEX.parquet"),
+    nasdaq_path=os.path.join(HISTORICAL_DATA_PATH, "NASDAQ_NDX-INDEX.parquet"),
     include_nasdaq=False,
 ) -> dict:
     """
@@ -437,7 +437,7 @@ def plot_equity_curve(strat, initial_cash):
     eq_df.to_csv("backtest_equity_curve.csv")
 
     # Load Nifty 50 benchmark
-    benchmark_path = "Data/historical_data/data/NSE_NIFTY50-INDEX.parquet"
+    benchmark_path = os.path.join(HISTORICAL_DATA_PATH, "NSE_NIFTY50-INDEX.parquet")
     if os.path.exists(benchmark_path):
         bench_df = pd.read_parquet(benchmark_path)
         bench_df.index = pd.to_datetime(bench_df.index)

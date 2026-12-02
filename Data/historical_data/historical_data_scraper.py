@@ -9,7 +9,8 @@ from Data.broker_data.Fyersbrocker import FyersBrocker
 from Data.liquidity_screener import stocks_screener
 
 broker = FyersBrocker()
-HISTORICAL_DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+HISTORICAL_DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "daily")
+HISTORICAL_INTRADAY_DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "intraday")
 
 
 def _safe_filename(symbol: str) -> str:
@@ -17,10 +18,14 @@ def _safe_filename(symbol: str) -> str:
 
 
 def save_histortrical_data(
-    resolution: str, DAYS: int, total_chunks: int, end_date: datetime | None = None
+    resolution: str,
+    DAYS: int,
+    total_chunks: int,
+    end_date: datetime | None = None,
+    historical_data_path: str = HISTORICAL_DATA_PATH,
 ):
     failed_symbols = []
-    os.makedirs(HISTORICAL_DATA_PATH, exist_ok=True)
+    os.makedirs(historical_data_path, exist_ok=True)
     today = datetime.strftime(datetime.now(), "%Y-%m-%d")
     if end_date is None:
         end_date = datetime.now()
@@ -41,15 +46,17 @@ def save_histortrical_data(
     valid_symbols = snapshot["symbol"]
 
     for vs in valid_symbols:
-        last_date = check_existing_data(vs)
+        last_date = check_existing_data(vs, historical_data_path=historical_data_path)
         if last_date is not None:
             if last_date.date() == end_date.date():
                 print(f"{vs} already up to date")
                 continue
             else:
-                filepath = os.path.join(HISTORICAL_DATA_PATH, _safe_filename(vs))
+                filepath = os.path.join(historical_data_path, _safe_filename(vs))
                 existing_df = pd.read_parquet(filepath)
-                success = increment_data(vs, last_date, end_date, existing_df)
+                success = increment_data(
+                    vs, last_date, end_date, existing_df, historical_data_path=historical_data_path
+                )
                 if not success:
                     failed_symbols.append(vs)
         else:
@@ -59,6 +66,7 @@ def save_histortrical_data(
                 DAYS=DAYS,
                 total_chunks=total_chunks,
                 end_date=end_date,
+                historical_data_path=historical_data_path,
             )
             if not success:
                 failed_symbols.append(vs)
@@ -68,8 +76,8 @@ def save_histortrical_data(
     return failed_symbols
 
 
-def check_existing_data(symbol: str):
-    filepath = os.path.join(HISTORICAL_DATA_PATH, _safe_filename(symbol))
+def check_existing_data(symbol: str, historical_data_path: str = HISTORICAL_DATA_PATH):
+    filepath = os.path.join(historical_data_path, _safe_filename(symbol))
 
     if not os.path.exists(filepath):
         return None
@@ -95,9 +103,10 @@ def bootstarp_symbol_history(
     DAYS: int,
     total_chunks: int,
     end_date: datetime | None = None,
+    historical_data_path: str = HISTORICAL_DATA_PATH,
 ):
-    os.makedirs(HISTORICAL_DATA_PATH, exist_ok=True)
-    filepath = os.path.join(HISTORICAL_DATA_PATH, _safe_filename(symbol))
+    os.makedirs(historical_data_path, exist_ok=True)
+    filepath = os.path.join(historical_data_path, _safe_filename(symbol))
 
     if end_date is None:
         end_date = datetime.now()
@@ -123,9 +132,15 @@ def bootstarp_symbol_history(
     return True
 
 
-def increment_data(symbol: str, last_date, end_date: datetime, df: pd.DataFrame):
-    os.makedirs(HISTORICAL_DATA_PATH, exist_ok=True)
-    filepath = os.path.join(HISTORICAL_DATA_PATH, _safe_filename(symbol))
+def increment_data(
+    symbol: str,
+    last_date,
+    end_date: datetime,
+    df: pd.DataFrame,
+    historical_data_path: str = HISTORICAL_DATA_PATH,
+):
+    os.makedirs(historical_data_path, exist_ok=True)
+    filepath = os.path.join(historical_data_path, _safe_filename(symbol))
 
     diff = (end_date.date() - last_date.date()).days
     if diff <= 0:
@@ -202,7 +217,9 @@ def increment_data(symbol: str, last_date, end_date: datetime, df: pd.DataFrame)
 BENCHMARK_SYMBOL = "NSE:NIFTY50-INDEX"
 
 
-def update_nasdaq_benchmark(end_date: datetime = None) -> bool:
+def update_nasdaq_benchmark(
+    end_date: datetime = None, historical_data_path: str = HISTORICAL_DATA_PATH
+) -> bool:
     """
     Updates NASDAQ_NDX-INDEX.parquet using Yahoo Finance daily chart API.
     Ensures NASDAQ 100 historical data is kept up-to-date alongside NIFTY 50.
@@ -212,7 +229,7 @@ def update_nasdaq_benchmark(end_date: datetime = None) -> bool:
     if end_date is None:
         end_date = datetime.now()
 
-    filepath = os.path.join(HISTORICAL_DATA_PATH, "NASDAQ_NDX-INDEX.parquet")
+    filepath = os.path.join(historical_data_path, "NASDAQ_NDX-INDEX.parquet")
     existing_df = pd.DataFrame()
     if os.path.exists(filepath):
         try:
@@ -264,11 +281,12 @@ def update_all_parquet_data(
     verbose: bool = True,
     rate_limit_delay: float = 0.0,
     max_workers: int = 6,
+    historical_data_path: str = HISTORICAL_DATA_PATH,
 ) -> dict:
     """
     Automated EOD After-Market Parquet Updater:
     1. Updates NIFTY 50 and NASDAQ 100 benchmarks to current date.
-    2. Scans all symbol parquet files in Data/historical_data/data/*.parquet.
+    2. Scans all symbol parquet files in Data/historical_data/data/daily/*.parquet.
     3. Fetches missing daily candles in parallel via `increment_data()`.
     """
     global _is_eod_updating
@@ -288,7 +306,7 @@ def update_all_parquet_data(
             end_date = datetime.now()
 
         today_date = end_date.date()
-        os.makedirs(HISTORICAL_DATA_PATH, exist_ok=True)
+        os.makedirs(historical_data_path, exist_ok=True)
 
         # 0. Pre-flight check: Verify broker authentication
         if not broker.is_authenticated():
@@ -313,11 +331,17 @@ def update_all_parquet_data(
         # 1. Update benchmarks
         if verbose:
             print(f"[{datetime.now().strftime('%H:%M:%S')}] Updating benchmarks (NIFTY 50 & NASDAQ 100)...")
-        save_benchmark_data(resolution="1D", DAYS=365, total_chunks=15, end_date=end_date)
-        update_nasdaq_benchmark(end_date=end_date)
+        save_benchmark_data(
+            resolution="1D",
+            DAYS=365,
+            total_chunks=15,
+            end_date=end_date,
+            historical_data_path=historical_data_path,
+        )
+        update_nasdaq_benchmark(end_date=end_date, historical_data_path=historical_data_path)
 
         # 2. Find all symbol parquet files
-        files = glob.glob(os.path.join(HISTORICAL_DATA_PATH, "*.parquet"))
+        files = glob.glob(os.path.join(historical_data_path, "*.parquet"))
         benchmarks = {"NSE_NIFTY50-INDEX.parquet", "NASDAQ_NDX-INDEX.parquet"}
         symbol_files = [f for f in files if os.path.basename(f) not in benchmarks]
 
@@ -342,7 +366,9 @@ def update_all_parquet_data(
 
                 if rate_limit_delay > 0:
                     time.sleep(rate_limit_delay)
-                success = increment_data(sym, last_date, end_date, df)
+                success = increment_data(
+                    sym, last_date, end_date, df, historical_data_path=historical_data_path
+                )
                 if success:
                     return (sym, "updated", last_date.date())
                 else:
@@ -403,7 +429,11 @@ def update_all_parquet_data(
 
 
 def save_benchmark_data(
-    resolution: str, DAYS: int, total_chunks: int, end_date: datetime = None
+    resolution: str,
+    DAYS: int,
+    total_chunks: int,
+    end_date: datetime = None,
+    historical_data_path: str = HISTORICAL_DATA_PATH,
 ):
     """
     Fetches/updates the market benchmark (Nifty 50) using the exact same
@@ -415,15 +445,21 @@ def save_benchmark_data(
     if end_date is None:
         end_date = datetime.now()
 
-    last_date = check_existing_data(BENCHMARK_SYMBOL)
+    last_date = check_existing_data(BENCHMARK_SYMBOL, historical_data_path=historical_data_path)
 
     if last_date is not None:
         if last_date.date() == end_date.date():
             print(f"{BENCHMARK_SYMBOL} already up to date")
             return True
-        filepath = os.path.join(HISTORICAL_DATA_PATH, _safe_filename(BENCHMARK_SYMBOL))
+        filepath = os.path.join(historical_data_path, _safe_filename(BENCHMARK_SYMBOL))
         existing_df = pd.read_parquet(filepath)
-        success = increment_data(BENCHMARK_SYMBOL, last_date, end_date, existing_df)
+        success = increment_data(
+            BENCHMARK_SYMBOL,
+            last_date,
+            end_date,
+            existing_df,
+            historical_data_path=historical_data_path,
+        )
         if not success:
             try:
                 import requests
@@ -461,6 +497,7 @@ def save_benchmark_data(
             DAYS=DAYS,
             total_chunks=total_chunks,
             end_date=end_date,
+            historical_data_path=historical_data_path,
         )
 
 
