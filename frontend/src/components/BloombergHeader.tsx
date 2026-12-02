@@ -63,9 +63,9 @@ export const BloombergHeader: React.FC<HeaderProps> = ({
               wsConnected ? 'text-[#00ff66] animate-pulse' : 'text-[#ff3344]'
             }`}
           />
-          <span className="text-gray-400">FYERS WS:</span>
-          <span className={`font-bold ${wsConnected ? 'text-[#00ff66]' : 'text-[#ff3344]'}`}>
-            {wsConnected ? 'LIVE (5s THROTTLE)' : 'SIMULATED / REST'}
+          <span className="text-gray-400">DATA STREAM:</span>
+          <span className={`font-bold ${wsConnected ? 'text-[#00ff66]' : 'text-[#ff9900]'}`}>
+            {wsConnected ? 'FYERS LIVE WS (1.5s)' : 'REST POLLING'}
           </span>
         </div>
 

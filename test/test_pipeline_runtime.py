@@ -14,7 +14,7 @@ from Data.feature_engineering import (
     walk_forward_out_of_sample_dataframe_slices,
 )
 from Executables.model_execute import (
-    build_dataset,
+    build_master_dataset,
     model_and_trainer_setup,
     compute_fold_metrics,
     decile_spread,
@@ -22,7 +22,7 @@ from Executables.model_execute import (
     MAX_ENCODER_LENGTH,
     MAX_PRED_LENGTH,
 )
-from Executables.feature_diagnostic import global_correlation, cross_sectional_ic
+from utility.feature_diagnostic import global_correlation, cross_sectional_ic
 
 def test_pipeline():
     print("=" * 60)
@@ -95,10 +95,15 @@ def test_pipeline():
     test_sample = test_df[test_df["symbol"].isin(sample_symbols)].copy()
     test_sample.attrs["eval_start_date"] = eval_start_date
 
-    train_sample = train_sample.sort_values(by=["symbol", "timeidx"]).reset_index(drop=True)
-    test_sample = test_sample.sort_values(by=["symbol", "timeidx"]).reset_index(drop=True)
-
-    training, validation, train_loader, val_loader = build_dataset(train_sample, test_sample)
+    full_sample = pd.concat([train_sample, test_sample]).sort_values(by=["symbol", "Datetime"]).reset_index(drop=True)
+    master_ds = build_master_dataset(full_sample)
+    train_max_t = int(train_sample["timeidx"].max())
+    test_max_t = int(test_sample["timeidx"].max())
+    eval_start_timeidx = int(full_sample.loc[full_sample["Datetime"] >= eval_start_date, "timeidx"].min())
+    training = master_ds.filter(lambda d: d.time_idx_first_prediction <= train_max_t)
+    validation = master_ds.filter(lambda d: (d.time_idx_first_prediction >= eval_start_timeidx) & (d.time_idx_first_prediction <= test_max_t))
+    train_loader = training.to_dataloader(train=True, batch_size=256, num_workers=0, shuffle=True)
+    val_loader = validation.to_dataloader(train=False, batch_size=256, num_workers=0, shuffle=False)
     print("Training dataset length:", len(training))
     print("Validation dataset length:", len(validation))
     assert len(training) > 0, "Training dataset is empty!"

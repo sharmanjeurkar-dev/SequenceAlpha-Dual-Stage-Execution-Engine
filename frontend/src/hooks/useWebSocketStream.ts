@@ -96,6 +96,11 @@ function jsonParseSafe(str: string) {
   try {
     return JSON.parse(str);
   } catch {
-    return null;
+    try {
+      const sanitized = str.replace(/:\s*NaN\b/g, ': null').replace(/:\s*Infinity\b/g, ': null');
+      return JSON.parse(sanitized);
+    } catch {
+      return null;
+    }
   }
 }

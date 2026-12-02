@@ -11,10 +11,10 @@ export const TftQuantileMatrix: React.FC<TftQuantileMatrixProps> = ({ candidates
       <div className="flex items-center justify-between border-b border-[#212936] pb-2">
         <div>
           <h2 className="text-sm font-bold text-[#a855f7]">
-            TEMPORAL FUSION TRANSFORMER (TFT) INFERENCE MATRIX — FOLD 14 CHAMPION
+            TEMPORAL FUSION TRANSFORMER (TFT) INFERENCE MATRIX
           </h2>
           <p className="text-[11px] text-gray-400">
-            Multi-quantile alpha predictions (p10, p50, p90) trained via HybridQuantileLoss + Champion Asymmetric Skew Filter
+            Multi-quantile alpha predictions (p10, p50, p90) trained via HybridQuantileLoss + Asymmetric Skew Filter
           </p>
         </div>
         <span className="text-[10px] bg-[#241334] text-[#c084fc] px-2 py-1 rounded border border-[#a855f7]">
@@ -81,9 +81,9 @@ export const TftQuantileMatrix: React.FC<TftQuantileMatrixProps> = ({ candidates
           </div>
         </div>
 
-        {/* Champion Entry & Exit Gates */}
+        {/* Entry & Exit Gates */}
         <div className="bg-[#0c1017] border border-[#1e2633] p-2.5 rounded space-y-2">
-          <h3 className="text-xs font-bold text-[#ff9900]">CHAMPION STRATEGY GATES (14:50 EOD)</h3>
+          <h3 className="text-xs font-bold text-[#ff9900]">STRATEGY EXECUTION GATES (14:50 EOD)</h3>
           <div className="space-y-2 text-xs">
             <div className="bg-[#121b14] border border-[#00ff66] p-2 rounded text-[#00ff66]">
               <div className="font-bold">ENTRY GATES: ASYMMETRIC SKEW + P50</div>

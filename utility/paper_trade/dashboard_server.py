@@ -8,6 +8,7 @@ import asyncio
 import json
 import math
 import os
+import time as time_mod
 import aiohttp
 from aiohttp import web
 import numpy as np
@@ -18,10 +19,25 @@ PORT = 8765
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 STATE_PATH = os.path.join(BASE_DIR, "portfolio_state.json")
+STATE_ACC1_PATH = os.path.join(BASE_DIR, "portfolio_state_account_1_5y.json")
+STATE_ACC2_PATH = os.path.join(BASE_DIR, "portfolio_state_account_2_10y.json")
+
 EQUITY_CURVE_PATH = os.path.join(BASE_DIR, "backtest_equity_curve.csv")
+EQUITY_CURVE_ACC1_PATH = os.path.join(BASE_DIR, "backtest_equity_curve_account_1_5y.csv")
+EQUITY_CURVE_ACC2_PATH = os.path.join(BASE_DIR, "backtest_equity_curve_account_2_10y.csv")
+
 ORDERS_LOG_PATH = os.path.join(BASE_DIR, "paper_orders_log.csv")
+ORDERS_ACC1_PATH = os.path.join(BASE_DIR, "paper_orders_log_account_1_5y.csv")
+ORDERS_ACC2_PATH = os.path.join(BASE_DIR, "paper_orders_log_account_2_10y.csv")
+
 TRADES_LOG_PATH = os.path.join(BASE_DIR, "paper_trades_log.csv")
+TRADES_ACC1_PATH = os.path.join(BASE_DIR, "paper_trades_log_account_1_5y.csv")
+TRADES_ACC2_PATH = os.path.join(BASE_DIR, "paper_trades_log_account_2_10y.csv")
+
 SUMMARY_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary.csv")
+SUMMARY_ACC1_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary_account_1_5y.csv")
+SUMMARY_ACC2_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary_account_2_10y.csv")
+DUAL_SUMMARY_PATH = os.path.join(BASE_DIR, "dual_account_backtest_summary.csv")
 HIST_DATA_DIR = os.path.join(BASE_DIR, "Data", "historical_data", "data")
 
 clients = set()
@@ -30,9 +46,11 @@ _chart_cache = {}
 
 def _safe_parquet_name(symbol: str) -> str:
     clean = symbol.strip()
-    if not clean.startswith("NSE:"):
+    if ":" not in clean:
         clean = f"NSE:{clean}"
-    if not (clean.endswith("-EQ") or clean.endswith("-BE") or clean.endswith("-INDEX")):
+    if clean.startswith("NSE:") and not (
+        clean.endswith("-EQ") or clean.endswith("-BE") or clean.endswith("-INDEX")
+    ):
         clean = f"{clean}-EQ"
     return clean.replace(":", "_") + ".parquet"
 
@@ -40,6 +58,9 @@ def _safe_parquet_name(symbol: str) -> str:
 _fyers_client = None
 _fyers_token_mtime = 0.0
 _live_quotes_cache = {"ts": 0.0, "data": {}}
+_fyers_rate_limited_until = 0.0
+_fyers_last_history_ts = 0.0
+_tft_candidates_cache = {"ts": 0.0, "data": {}}
 
 
 def _get_fyers_client():
@@ -92,10 +113,15 @@ def _get_fyers_client():
 
 def fetch_fyers_live_quotes(symbols: list) -> dict:
     """
-    Fetches live quotes from Fyers REST API (cached for 1.2s) for active symbols + NSE indices.
+    Fetches live quotes from Fyers REST API (cached for 5.0s, with -360 rate-limit backoff)
+    as a fallback when live_data.py WebSocket quotes are absent or stale.
+    Also auto-resolves -BE <-> -EQ series changes.
     """
+    global _fyers_rate_limited_until
     now_ts = datetime.now().timestamp()
-    if now_ts - _live_quotes_cache["ts"] < 1.2 and _live_quotes_cache["data"]:
+    if now_ts < _fyers_rate_limited_until:
+        return _live_quotes_cache["data"]
+    if now_ts - _live_quotes_cache["ts"] < 5.0 and _live_quotes_cache["data"]:
         return _live_quotes_cache["data"]
 
     fyers = _get_fyers_client()
@@ -104,14 +130,28 @@ def fetch_fyers_live_quotes(symbols: list) -> dict:
 
     try:
         uniq = sorted({s for s in symbols if s})[:40]
-        res = fyers.quotes({"symbols": ",".join(uniq)})
-        if res.get("s") == "ok" and isinstance(res.get("d"), list):
+        # Map known/potential -BE symbols alongside -EQ in one batched call to avoid extra requests
+        query_syms = list(uniq)
+        alt_to_orig = {}
+        for s in uniq:
+            if s.endswith("-BE"):
+                alt = s[:-3] + "-EQ"
+                if alt not in query_syms and len(query_syms) < 40:
+                    query_syms.append(alt)
+                alt_to_orig[alt] = s
+
+        res = fyers.quotes({"symbols": ",".join(query_syms)})
+        if isinstance(res, dict) and res.get("code") == -360:
+            _fyers_rate_limited_until = now_ts + 30.0
+            return _live_quotes_cache["data"]
+
+        if isinstance(res, dict) and res.get("s") == "ok" and isinstance(res.get("d"), list):
             out = dict(_live_quotes_cache["data"])
             for item in res["d"]:
                 sym = item.get("n")
                 v = item.get("v", {})
-                if sym and v.get("lp") is not None:
-                    out[sym] = {
+                if sym and v.get("lp") is not None and float(v["lp"]) > 0:
+                    q_obj = {
                         "ltp": float(v["lp"]),
                         "open_price": float(v.get("open_price") or v["lp"]),
                         "high_price": float(v.get("high_price") or v["lp"]),
@@ -120,6 +160,11 @@ def fetch_fyers_live_quotes(symbols: list) -> dict:
                         "chp": float(v.get("chp") or 0.0),
                         "vol_traded_today": float(v.get("volume") or 0.0),
                     }
+                    out[sym] = q_obj
+                    if sym in alt_to_orig:
+                        orig = alt_to_orig[sym]
+                        if orig not in out or not out[orig].get("ltp"):
+                            out[orig] = q_obj
             _live_quotes_cache["ts"] = now_ts
             _live_quotes_cache["data"] = out
             return out
@@ -144,25 +189,49 @@ def build_1h_chart_series(symbol: str, days: int = 28, live_bar: dict = None, sl
     cached = _chart_cache.get(symbol)
     hourly_points = None
 
-    if cached and (now_ts - cached["ts"] < 20):
+    if cached and (now_ts - cached["ts"] < 300):
         hourly_points = [dict(pt) for pt in cached["data"]]
     else:
-        # 1. Try real Fyers 60-minute (1H) history API first
+        # 1. Try real Fyers 60-minute (1H) history API first (rate-limit protected)
+        global _fyers_rate_limited_until, _fyers_last_history_ts
         fyers = _get_fyers_client()
-        if fyers:
+        if fyers and now_ts >= _fyers_rate_limited_until and (now_ts - _fyers_last_history_ts >= 0.45):
             try:
+                _fyers_last_history_ts = now_ts
                 end_dt = datetime.now()
                 start_dt = end_dt - timedelta(days=days + 10)
+                query_sym = symbol
                 res = fyers.history({
-                    "symbol": symbol,
+                    "symbol": query_sym,
                     "resolution": "60",
                     "date_format": "1",
                     "range_from": start_dt.strftime("%Y-%m-%d"),
                     "range_to": end_dt.strftime("%Y-%m-%d"),
                     "cont_flag": "1",
                 })
-                candles = res.get("candles", []) if isinstance(res, dict) else []
-                if res.get("s") == "ok" and len(candles) >= 10:
+                if isinstance(res, dict) and res.get("code") == -360:
+                    _fyers_rate_limited_until = now_ts + 30.0
+                    candles = []
+                else:
+                    candles = res.get("candles", []) if isinstance(res, dict) else []
+                    # Auto-fallback -BE -> -EQ if exchange migrated series
+                    if (not candles or res.get("s") != "ok") and query_sym.endswith("-BE"):
+                        alt_sym = query_sym[:-3] + "-EQ"
+                        _fyers_last_history_ts = datetime.now().timestamp()
+                        res = fyers.history({
+                            "symbol": alt_sym,
+                            "resolution": "60",
+                            "date_format": "1",
+                            "range_from": start_dt.strftime("%Y-%m-%d"),
+                            "range_to": end_dt.strftime("%Y-%m-%d"),
+                            "cont_flag": "1",
+                        })
+                        if isinstance(res, dict) and res.get("code") == -360:
+                            _fyers_rate_limited_until = datetime.now().timestamp() + 30.0
+                            candles = []
+                        else:
+                            candles = res.get("candles", []) if isinstance(res, dict) else []
+                if isinstance(res, dict) and res.get("s") == "ok" and len(candles) >= 10:
                     pts = []
                     for c in candles[-180:]:
                         ts_epoch, o_px, h_px, l_px, c_px, vol = (
@@ -347,6 +416,9 @@ def build_1h_chart_series(symbol: str, days: int = 28, live_bar: dict = None, sl
             hourly_points.append(new_bar)
         elif live_ltp > 0:
             prev_pt = hourly_points[-2] if len(hourly_points) >= 2 else last_pt
+            cur_hr = now_dt.strftime("%H:%M")
+            last_pt["time"] = f"{today_prefix} {cur_hr}"
+            last_pt["shortTime"] = f"{today_prefix} {cur_hr}"
             last_pt["price"] = round(live_ltp, 2)
             k = 2.0 / (45.0 + 1.0)
             last_pt["ema"] = round(live_ltp * k + float(prev_pt.get("ema") or live_ltp) * (1.0 - k), 2)
@@ -427,9 +499,31 @@ def enrich_portfolio_state(state: dict) -> dict:
         "NSE:MIDCPNIFTY-INDEX",
     ]
     live_quotes = dict(state.get("live_quotes", {}) if isinstance(state.get("live_quotes"), dict) else {})
-    fyers_quotes = fetch_fyers_live_quotes(active_syms + index_syms)
-    if fyers_quotes:
-        live_quotes.update(fyers_quotes)
+    # Only call Fyers REST quotes if any active symbol/index is missing or stale (> 12s old)
+    now_dt = datetime.now()
+    needs_rest_quotes = []
+    for sym_chk in active_syms + index_syms:
+        q_chk = live_quotes.get(sym_chk)
+        if not q_chk or not q_chk.get("ltp"):
+            needs_rest_quotes.append(sym_chk)
+        else:
+            upd = q_chk.get("updated_at")
+            if upd:
+                try:
+                    age_sec = (now_dt - datetime.fromisoformat(str(upd))).total_seconds()
+                    if age_sec > 12.0:
+                        needs_rest_quotes.append(sym_chk)
+                except Exception:
+                    needs_rest_quotes.append(sym_chk)
+            else:
+                needs_rest_quotes.append(sym_chk)
+
+    if needs_rest_quotes:
+        fyers_quotes = fetch_fyers_live_quotes(needs_rest_quotes)
+        if fyers_quotes:
+            for k, v in fyers_quotes.items():
+                if k in needs_rest_quotes or k not in live_quotes:
+                    live_quotes[k] = v
     state["live_quotes"] = live_quotes
 
     invested_val = 0.0
@@ -449,60 +543,63 @@ def enrich_portfolio_state(state: dict) -> dict:
         q_bar = live_quotes.get(sym, {})
         raw_ltp = float(q_bar.get("ltp") or s.get("ltp") or 0.0)
 
-        # If slot has no ltp or ltp is identical to entry_price, use latest parquet close
-        if raw_ltp <= 0 or abs(raw_ltp - entry_px) < 1e-4:
-            ltp = m["latest_close"]
-        else:
-            ltp = raw_ltp
-
-        if abs(ltp - entry_px) < 1e-4 and abs(m["day_chg_pct"]) >= 0.01:
-            entry_px = m["prev_close"] if abs(m["prev_close"] - ltp) >= 0.01 else m["open_last"]
-            s["entry_price"] = round(entry_px, 2)
+        raw_ltp = float(q_bar.get("ltp") or s.get("ltp") or entry_px)
+        ltp = raw_ltp if raw_ltp > 0 else entry_px
 
         peak_px = max(
-            float(s.get("peak_price") or 0.0),
-            float(q_bar.get("high_price") or 0.0),
-            m["peak_high"],
+            float(s.get("peak_price") or entry_px),
+            float(q_bar.get("high_price") or entry_px),
             ltp,
             entry_px,
         )
         peak_gain = (peak_px - entry_px) / entry_px if entry_px > 0 else 0.0
-        pnl_pct = ((ltp - entry_px) / entry_px * 100.0) if entry_px > 0 else m["day_chg_pct"]
-        if abs(pnl_pct) < 0.01 and abs(m["day_chg_pct"]) >= 0.01:
-            pnl_pct = m["day_chg_pct"]
+        pnl_pct = ((ltp - entry_px) / entry_px * 100.0) if entry_px > 0 else 0.0
+        day_chg = float(q_bar.get("chp") or m.get("day_chg_pct", 0.0))
 
         s["ltp"] = round(ltp, 2)
         s["peak_price"] = round(peak_px, 2)
         s["peak_gain"] = round(peak_gain, 4)
         s["pnl_pct"] = round(pnl_pct, 2)
-        s["day_change_pct"] = m["day_chg_pct"]
+        s["day_change_pct"] = round(day_chg, 2)
 
         invested_val += float(s.get("current_shares") or 0) * s["ltp"]
 
     cash_bal = float(state.get("cash_balance") or 0.0)
     if invested_val > 0:
         state["portfolio_value"] = round(cash_bal + invested_val, 2)
+
+    try:
+        from utility.paper_trade.macro_regime import evaluate_live_macro_regime
+        state["macro_regime"] = evaluate_live_macro_regime(fetch_live_quotes=False)
+    except Exception:
+        pass
+
     return state
 
 
 def get_market_indices(state: dict = None) -> list:
     """
     Returns live / latest NSE benchmark indices for the top LIVE TICK tape:
-    NIFTY 50, BANK NIFTY, INDIA VIX, NIFTY IT, FINNIFTY, NIFTY MIDCAP.
+    NIFTY 50, NASDAQ 100, BANK NIFTY, INDIA VIX, NIFTY IT, FINNIFTY, NIFTY MIDCAP.
     Uses live Fyers quotes from `state['live_quotes']` when available.
     """
     live_quotes = (state or {}).get("live_quotes", {}) if isinstance((state or {}).get("live_quotes"), dict) else {}
-    nifty_m = _get_symbol_parquet_metrics("NSE:NIFTY50-INDEX", entry_price=22491.50)
-    nifty_default_px = nifty_m["latest_close"] if nifty_m["latest_close"] > 1000 else 22491.50
-    nifty_default_chg = nifty_m["day_chg_pct"] if abs(nifty_m["day_chg_pct"]) >= 0.01 else 0.57
+    nifty_m = _get_symbol_parquet_metrics("NSE:NIFTY50-INDEX", entry_price=25800.0)
+    nifty_default_px = nifty_m["latest_close"] if nifty_m["latest_close"] > 1000 else 25800.0
+    nifty_default_chg = nifty_m["day_chg_pct"] if abs(nifty_m["day_chg_pct"]) >= 0.01 else 0.0
+
+    ndx_m = _get_symbol_parquet_metrics("NASDAQ:NDX-INDEX", entry_price=26726.39)
+    ndx_default_px = ndx_m["latest_close"] if ndx_m["latest_close"] > 1000 else 26726.39
+    ndx_default_chg = ndx_m["day_chg_pct"] if abs(ndx_m["day_chg_pct"]) >= 0.01 else 0.0
 
     defaults = [
         ("NIFTY 50", "NSE:NIFTY50-INDEX", nifty_default_px, nifty_default_chg),
-        ("BANK NIFTY", "NSE:NIFTYBANK-INDEX", 55068.85, 0.27),
-        ("INDIA VIX", "NSE:INDIAVIX-INDEX", 14.45, -5.25),
-        ("NIFTY IT", "NSE:NIFTYIT-INDEX", 29523.20, 4.14),
-        ("FINNIFTY", "NSE:FINNIFTY-INDEX", 23845.15, 0.47),
-        ("MIDCAP 100", "NSE:MIDCPNIFTY-INDEX", 58912.40, 0.89),
+        ("NASDAQ 100", "NASDAQ:NDX-INDEX", ndx_default_px, ndx_default_chg),
+        ("BANK NIFTY", "NSE:NIFTYBANK-INDEX", 64000.0, 0.0),
+        ("INDIA VIX", "NSE:INDIAVIX-INDEX", 15.5, 0.0),
+        ("NIFTY IT", "NSE:NIFTYIT-INDEX", 33000.0, 0.0),
+        ("FINNIFTY", "NSE:FINNIFTY-INDEX", 28800.0, 0.0),
+        ("MIDCAP 100", "NSE:MIDCPNIFTY-INDEX", 14500.0, 0.0),
     ]
 
     result = []
@@ -543,84 +640,264 @@ def load_active_symbol_charts(state: dict) -> dict:
 
 def load_json_safe(filepath, default=None):
     if os.path.exists(filepath):
-        try:
-            with open(filepath, "r") as f:
-                data = json.load(f)
-            if filepath == STATE_PATH:
-                return enrich_portfolio_state(data)
-            return data
-        except Exception as e:
-            print(f"Error reading {filepath}: {e}")
+        for attempt in range(3):
+            try:
+                with open(filepath, "r") as f:
+                    content = f.read().strip()
+                if not content:
+                    return default or {}
+                data = json.loads(content)
+                if filepath in (STATE_PATH, STATE_ACC1_PATH, STATE_ACC2_PATH):
+                    return enrich_portfolio_state(data)
+                return data
+            except json.JSONDecodeError:
+                time_mod.sleep(0.05)
+            except Exception as e:
+                print(f"Error reading {filepath}: {e}")
+                break
     return default or {}
 
 
-def load_equity_curve():
-    if os.path.exists(EQUITY_CURVE_PATH):
+def load_equity_curve(filepath=None):
+    target = filepath if (filepath and os.path.exists(filepath)) else EQUITY_CURVE_PATH
+    if os.path.exists(target):
         try:
-            df = pd.read_csv(EQUITY_CURVE_PATH)
+            df = pd.read_csv(target)
+            df = df.fillna(0.0)
             df["Portfolio"] = df["Portfolio"].round(2)
             df["Peak"] = df["Portfolio"].cummax()
             df["Drawdown_Pct"] = (((df["Portfolio"] - df["Peak"]) / df["Peak"]) * 100).round(2)
             return df[["Date", "Portfolio", "Drawdown_Pct", "Strategy_Normalized"]].to_dict(orient="records")
         except Exception as e:
-            print(f"Error loading equity curve: {e}")
+            print(f"Error loading equity curve ({target}): {e}")
     return []
 
 
-def load_recent_orders(limit=50):
-    if os.path.exists(ORDERS_LOG_PATH):
+def load_recent_orders(limit=50, filepath=None):
+    target = filepath if (filepath and os.path.exists(filepath)) else ORDERS_LOG_PATH
+    if os.path.exists(target):
         try:
-            df = pd.read_csv(ORDERS_LOG_PATH)
+            df = pd.read_csv(target)
+            df = df.fillna("")
+
+            # Enrich missing PnL / PnL% by cross-referencing corresponding trades log
+            if "pnl" not in df.columns or df["pnl"].isin(["", None]).any():
+                trades_target = target.replace("paper_orders_log", "paper_trades_log")
+                if os.path.exists(trades_target):
+                    try:
+                        tdf = pd.read_csv(trades_target)
+                        if not tdf.empty and "net_pnl" in tdf.columns:
+                            if "pnl" not in df.columns:
+                                df["pnl"] = ""
+                            if "pnl_pct" not in df.columns:
+                                df["pnl_pct"] = ""
+                            sell_indices = df[~df["action"].astype(str).str.contains("BUY")].index
+                            for i, s_idx in enumerate(sell_indices):
+                                if i < len(tdf):
+                                    t_row = tdf.iloc[i]
+                                    if df.at[s_idx, "pnl"] in ("", None):
+                                        df.at[s_idx, "pnl"] = round(float(t_row.get("net_pnl", 0.0)), 2)
+                                    if df.at[s_idx, "pnl_pct"] in ("", None):
+                                        df.at[s_idx, "pnl_pct"] = round(float(t_row.get("net_return_pct", 0.0)), 2)
+                    except Exception as te:
+                        print(f"Error enriching orders with trades: {te}")
+
             return df.tail(limit).iloc[::-1].to_dict(orient="records")
         except Exception as e:
-            print(f"Error loading orders: {e}")
+            print(f"Error loading orders ({target}): {e}")
     return []
 
 
-def load_recent_trades(limit=50):
-    if os.path.exists(TRADES_LOG_PATH):
+def load_recent_trades(limit=50, filepath=None):
+    target = filepath if (filepath and os.path.exists(filepath)) else TRADES_LOG_PATH
+    if os.path.exists(target):
         try:
-            df = pd.read_csv(TRADES_LOG_PATH)
+            df = pd.read_csv(target)
+            df = df.fillna(0.0)
             return df.tail(limit).iloc[::-1].to_dict(orient="records")
         except Exception as e:
-            print(f"Error loading trades: {e}")
+            print(f"Error loading trades ({target}): {e}")
     return []
 
 
-def load_daily_summary():
-    if os.path.exists(SUMMARY_PATH):
+def load_daily_summary(filepath=None):
+    target = filepath if (filepath and os.path.exists(filepath)) else SUMMARY_PATH
+    if os.path.exists(target):
         try:
-            df = pd.read_csv(SUMMARY_PATH)
+            df = pd.read_csv(target)
+            df = df.fillna(0.0)
             return df.to_dict(orient="records")
         except Exception as e:
-            print(f"Error loading daily summary: {e}")
+            print(f"Error loading daily summary ({target}): {e}")
     return []
+
+
+def load_dual_summary(filepath=DUAL_SUMMARY_PATH):
+    if os.path.exists(filepath):
+        try:
+            df = pd.read_csv(filepath)
+            df = df.fillna("")
+            return df.to_dict(orient="records")
+        except Exception as e:
+            print(f"Error loading dual summary: {e}")
+    return []
+
+
+def load_live_tft_candidates(acc_id: int, limit: int = 10) -> list:
+    """Loads latest real multi-quantile TFT live inference candidates for Account 1 (5Y) or Account 2 (10Y)."""
+    now_ts = datetime.now().timestamp()
+    cached = _tft_candidates_cache["data"].get(acc_id)
+    if cached and (now_ts - _tft_candidates_cache["ts"] < 30.0):
+        return cached
+
+    cache_fname = (
+        "tft_live_inference_10y_latest.parquet"
+        if acc_id == 2
+        else "tft_live_inference_5y_latest.parquet"
+    )
+    fp = os.path.join(BASE_DIR, "Data", "cache", cache_fname)
+    out = []
+    if os.path.exists(fp):
+        try:
+            df = pd.read_parquet(fp)
+            if not df.empty and "p50_returns_predicted" in df.columns:
+                df = df.sort_values("p50_returns_predicted", ascending=False).head(limit)
+                for rank_idx, (_, r) in enumerate(df.iterrows(), start=1):
+                    p10 = float(r.get("p10", 0.0) or 0.0)
+                    p50 = float(r.get("p50_returns_predicted", 0.0) or 0.0)
+                    p90 = float(r.get("p90", 0.0) or 0.0)
+                    skew = float(r.get("upside_skew", p90 / max(abs(p10), 1e-4)) or 0.0)
+                    spread = max(p90 - p10, 1e-4)
+                    conviction = round(p50 / spread, 4)
+                    dt_val = str(r.get("date", ""))[:10]
+                    out.append({
+                        "symbol": str(r.get("symbol", "")),
+                        "as_of_date": dt_val,
+                        "p10_bearish": round(p10, 4),
+                        "p50_median_alpha": round(p50, 4),
+                        "p90_bullish_breakout": round(p90, 4),
+                        "upside_skew": round(skew, 2),
+                        "conviction_score": conviction,
+                        "directional_loss": round(abs(p10), 4),
+                        "decile_rank": max(1, 11 - rank_idx),
+                    })
+        except Exception as e:
+            print(f"Error loading live TFT candidates ({fp}): {e}")
+    _tft_candidates_cache["ts"] = now_ts
+    _tft_candidates_cache["data"][acc_id] = out
+    return out
+
+
+def build_account_bundle(acc_id: int) -> dict:
+    if acc_id == 2:
+        s_file = STATE_ACC2_PATH if os.path.exists(STATE_ACC2_PATH) else STATE_PATH
+        o_file = ORDERS_ACC2_PATH if os.path.exists(ORDERS_ACC2_PATH) else ORDERS_LOG_PATH
+        t_file = TRADES_ACC2_PATH if os.path.exists(TRADES_ACC2_PATH) else TRADES_LOG_PATH
+        d_file = SUMMARY_ACC2_PATH if os.path.exists(SUMMARY_ACC2_PATH) else SUMMARY_PATH
+        eq_file = EQUITY_CURVE_ACC2_PATH if os.path.exists(EQUITY_CURVE_ACC2_PATH) else EQUITY_CURVE_PATH
+        title = "Account 2: 10Y National Model"
+        model_name = "10Y National Model (Aug 2017 - Oct 2026, 38 Folds)"
+        gating_name = "Option A Gate + Decile Hurdle (p50 >= 0.035)"
+    else:
+        s_file = STATE_ACC1_PATH if os.path.exists(STATE_ACC1_PATH) else STATE_PATH
+        o_file = ORDERS_ACC1_PATH if os.path.exists(ORDERS_ACC1_PATH) else ORDERS_LOG_PATH
+        t_file = TRADES_ACC1_PATH if os.path.exists(TRADES_ACC1_PATH) else TRADES_LOG_PATH
+        d_file = SUMMARY_ACC1_PATH if os.path.exists(SUMMARY_ACC1_PATH) else SUMMARY_PATH
+        eq_file = EQUITY_CURVE_ACC1_PATH if os.path.exists(EQUITY_CURVE_ACC1_PATH) else EQUITY_CURVE_PATH
+        title = "Account 1: 5Y Champion Model"
+        model_name = "5Y Champion Model (May 2020 - Oct 2025, 15 Folds)"
+        gating_name = "Option A Gate + Skew >= 1.25 + p50 > 0.0"
+
+    state = load_json_safe(s_file)
+    return {
+        "account_id": acc_id,
+        "title": title,
+        "model_name": model_name,
+        "gating_name": gating_name,
+        "portfolio": state,
+        "portfolio_value": state.get("portfolio_value", 1000000.0),
+        "cash_balance": state.get("cash_balance", 1000000.0),
+        "slots": state.get("slots", []),
+        "symbol_charts": load_active_symbol_charts(state),
+        "quarantine": state.get("quarantine", {}),
+        "daily_summary": load_daily_summary(d_file),
+        "orders": load_recent_orders(limit=50, filepath=o_file),
+        "trades": load_recent_trades(limit=50, filepath=t_file),
+        "equity_curve": load_equity_curve(eq_file),
+        "tft_candidates": load_live_tft_candidates(acc_id, limit=10),
+    }
 
 
 # --- REST Handlers ---
 async def handle_equity_curve(request):
-    data = load_equity_curve()
+    acc = request.query.get("account", "1")
+    eq_file = EQUITY_CURVE_ACC2_PATH if acc == "2" and os.path.exists(EQUITY_CURVE_ACC2_PATH) else EQUITY_CURVE_ACC1_PATH
+    data = load_equity_curve(filepath=eq_file)
     return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
 
 
 async def handle_state(request):
-    state = load_json_safe(STATE_PATH)
+    acc_param = request.query.get("account", "1")
+    acc_id = 2 if acc_param == "2" else 1
+    target_state_file = STATE_ACC2_PATH if acc_id == 2 and os.path.exists(STATE_ACC2_PATH) else (
+        STATE_ACC1_PATH if os.path.exists(STATE_ACC1_PATH) else STATE_PATH
+    )
+    state = load_json_safe(target_state_file)
     charts = load_active_symbol_charts(state)
     return web.json_response(
         {
             "portfolio": state,
             "symbol_charts": charts,
             "market_indices": get_market_indices(state),
+            "account_1": build_account_bundle(1),
+            "account_2": build_account_bundle(2),
+            "dual_comparison": load_dual_summary(),
         },
         headers={"Access-Control-Allow-Origin": "*"},
     )
 
 
+async def handle_account_1(request):
+    data = build_account_bundle(1)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def handle_account_2(request):
+    data = build_account_bundle(2)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def handle_dual_summary(request):
+    data = {
+        "dual_comparison": load_dual_summary(),
+        "account_1": build_account_bundle(1),
+        "account_2": build_account_bundle(2),
+    }
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
 async def handle_symbol_chart(request):
-    sym = request.query.get("symbol", "NSE:WELCORP-EQ")
-    state = load_json_safe(STATE_PATH)
-    live_quotes = state.get("live_quotes", {}) if isinstance(state, dict) else {}
-    slot_info = next((s for s in state.get("slots", []) if isinstance(s, dict) and s.get("symbol") == sym), None)
+    sym = request.query.get("symbol", "").strip()
+    state1 = load_json_safe(STATE_ACC1_PATH if os.path.exists(STATE_ACC1_PATH) else STATE_PATH)
+    state2 = load_json_safe(STATE_ACC2_PATH) if os.path.exists(STATE_ACC2_PATH) else {}
+
+    live_quotes = {}
+    if isinstance(state2, dict) and "live_quotes" in state2 and isinstance(state2["live_quotes"], dict):
+        live_quotes.update(state2["live_quotes"])
+    if isinstance(state1, dict) and "live_quotes" in state1 and isinstance(state1["live_quotes"], dict):
+        live_quotes.update(state1["live_quotes"])
+
+    all_slots = (state1.get("slots", []) if isinstance(state1, dict) else []) + (
+        state2.get("slots", []) if isinstance(state2, dict) else []
+    )
+    slot_info = next((s for s in all_slots if isinstance(s, dict) and s.get("symbol") == sym), None)
+
+    if not sym and slot_info:
+        sym = slot_info.get("symbol")
+    if not sym:
+        sym = next((s["symbol"] for s in all_slots if isinstance(s, dict) and s.get("symbol")), "NSE:PFOCUS-EQ")
+        slot_info = next((s for s in all_slots if isinstance(s, dict) and s.get("symbol") == sym), None)
+
     series = build_1h_chart_series(sym, live_bar=live_quotes.get(sym), slot_info=slot_info)
     return web.json_response(
         {"symbol": sym, "series": series},
@@ -629,39 +906,61 @@ async def handle_symbol_chart(request):
 
 
 async def handle_orders(request):
-    orders = load_recent_orders()
+    acc = request.query.get("account", "1")
+    o_file = ORDERS_ACC2_PATH if acc == "2" and os.path.exists(ORDERS_ACC2_PATH) else ORDERS_ACC1_PATH
+    orders = load_recent_orders(limit=50, filepath=o_file)
     return web.json_response(orders, headers={"Access-Control-Allow-Origin": "*"})
 
 
 async def handle_trades(request):
-    trades = load_recent_trades()
+    acc = request.query.get("account", "1")
+    t_file = TRADES_ACC2_PATH if acc == "2" and os.path.exists(TRADES_ACC2_PATH) else TRADES_ACC1_PATH
+    trades = load_recent_trades(limit=50, filepath=t_file)
     return web.json_response(trades, headers={"Access-Control-Allow-Origin": "*"})
 
 
 async def handle_daily_summary(request):
-    summary = load_daily_summary()
+    acc = request.query.get("account", "1")
+    d_file = SUMMARY_ACC2_PATH if acc == "2" and os.path.exists(SUMMARY_ACC2_PATH) else SUMMARY_ACC1_PATH
+    summary = load_daily_summary(filepath=d_file)
     return web.json_response(summary, headers={"Access-Control-Allow-Origin": "*"})
 
 
 # --- WebSocket Handler ---
 async def websocket_handler(request):
     ws = web.WebSocketResponse(heartbeat=25.0)
-    await ws.prepare(request)
+    try:
+        await ws.prepare(request)
+    except (ConnectionResetError, aiohttp.ClientConnectionError, aiohttp.ClientError, asyncio.CancelledError):
+        return ws
+    except Exception as e:
+        print(f"WebSocket prepare error: {e}")
+        return ws
+
     clients.add(ws)
     print(f"[{datetime.now().strftime('%H:%M:%S')}] Client connected to SequenceAlpha WebSocket")
 
     try:
-        state = load_json_safe(STATE_PATH)
+        acc1_bundle = build_account_bundle(1)
+        acc2_bundle = build_account_bundle(2)
+        dual_comp = load_dual_summary()
+        state_acc1 = acc1_bundle["portfolio"]
+
         init_payload = {
             "type": "INIT_STATE",
             "timestamp": datetime.now().isoformat(),
-            "portfolio": state,
-            "symbol_charts": load_active_symbol_charts(state),
-            "market_indices": get_market_indices(state),
-            "daily_summary": load_daily_summary(),
-            "orders": load_recent_orders(),
-            "trades": load_recent_trades(),
+            # Legacy default (Account 1 5Y Champion)
+            "portfolio": state_acc1,
+            "symbol_charts": {**acc1_bundle.get("symbol_charts", {}), **acc2_bundle.get("symbol_charts", {})},
+            "market_indices": get_market_indices(state_acc1),
+            "daily_summary": acc1_bundle["daily_summary"],
+            "orders": acc1_bundle["orders"],
+            "trades": acc1_bundle["trades"],
             "equity_points_count": len(load_equity_curve()),
+            # Dual-Account payload extensions
+            "account_1": acc1_bundle,
+            "account_2": acc2_bundle,
+            "dual_comparison": dual_comp,
         }
         if not ws.closed:
             await ws.send_str(json.dumps(init_payload))
@@ -681,8 +980,7 @@ async def websocket_handler(request):
             elif msg.type == aiohttp.WSMsgType.ERROR:
                 print(f"WebSocket closed with exception: {ws.exception()}")
                 break
-    except (ConnectionResetError, aiohttp.ClientConnectionResetError, asyncio.CancelledError):
-        # Client disconnected or refreshed page while init_payload was assembling
+    except (ConnectionResetError, aiohttp.ClientConnectionError, aiohttp.ClientError, asyncio.CancelledError):
         pass
     except Exception as e:
         print(f"WebSocket handler error: {e}")
@@ -694,35 +992,56 @@ async def websocket_handler(request):
 
 
 # --- Background Broadcast Task ---
+def _build_tick_payload_sync() -> str:
+    acc1 = build_account_bundle(1)
+    acc2 = build_account_bundle(2)
+    state_default = acc1["portfolio"]
+    payload = {
+        "type": "TICK_UPDATE",
+        "timestamp": datetime.now().strftime("%H:%M:%S IST"),
+        # Default top-level
+        "portfolio_value": state_default.get("portfolio_value", 1000000.0),
+        "cash_balance": state_default.get("cash_balance", 1000000.0),
+        "slots": state_default.get("slots", []),
+        "symbol_charts": {**acc1.get("symbol_charts", {}), **acc2.get("symbol_charts", {})},
+        "quarantine": state_default.get("quarantine", {}),
+        "market_indices": get_market_indices(state_default),
+        "daily_summary": acc1["daily_summary"],
+        "orders": acc1["orders"],
+        "trades": acc1["trades"],
+        # Dual accounts live streams
+        "account_1": acc1,
+        "account_2": acc2,
+    }
+    return json.dumps(payload).replace(": NaN", ": null").replace(": Infinity", ": null")
+
+
 async def periodic_state_broadcaster(app):
     while True:
         await asyncio.sleep(1.5)
-        if clients:
-            state = load_json_safe(STATE_PATH)
-            payload = {
-                "type": "TICK_UPDATE",
-                "timestamp": datetime.now().strftime("%H:%M:%S IST"),
-                "portfolio_value": state.get("portfolio_value", 990968.09),
-                "cash_balance": state.get("cash_balance", 464659.01),
-                "slots": state.get("slots", []),
-                "symbol_charts": load_active_symbol_charts(state),
-                "quarantine": state.get("quarantine", {}),
-                "market_indices": get_market_indices(state),
-                "daily_summary": load_daily_summary(),
-                "orders": load_recent_orders(),
-                "trades": load_recent_trades(),
-            }
-            msg = json.dumps(payload)
+        if not clients:
+            continue
+        try:
+            msg = await asyncio.to_thread(_build_tick_payload_sync)
             for ws in list(clients):
                 if not ws.closed:
                     try:
                         await ws.send_str(msg)
-                    except (ConnectionResetError, aiohttp.ClientConnectionResetError, asyncio.CancelledError):
+                    except (ConnectionResetError, aiohttp.ClientConnectionError, aiohttp.ClientError, asyncio.CancelledError):
                         clients.discard(ws)
                     except Exception:
                         clients.discard(ws)
                 else:
                     clients.discard(ws)
+        except Exception as e:
+            print(f"[Broadcaster Error] Recovering on next tick: {e}")
+
+
+async def handle_tft_candidates(request):
+    acc = request.query.get("account", "1")
+    acc_id = 2 if acc == "2" else 1
+    data = await asyncio.to_thread(load_live_tft_candidates, acc_id, 15)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
 
 
 async def init_app():
@@ -730,21 +1049,58 @@ async def init_app():
     app.router.add_get("/ws", websocket_handler)
     app.router.add_get("/api/equity-curve", handle_equity_curve)
     app.router.add_get("/api/state", handle_state)
+    app.router.add_get("/api/account/1", handle_account_1)
+    app.router.add_get("/api/account/2", handle_account_2)
+    app.router.add_get("/api/dual-summary", handle_dual_summary)
     app.router.add_get("/api/symbol-chart", handle_symbol_chart)
     app.router.add_get("/api/orders", handle_orders)
     app.router.add_get("/api/trades", handle_trades)
     app.router.add_get("/api/daily-summary", handle_daily_summary)
+    app.router.add_get("/api/tft-candidates", handle_tft_candidates)
 
     asyncio.create_task(periodic_state_broadcaster(app))
     return app
 
 
+def _ensure_port_available(port: int):
+    """
+    Checks if the designated port is already occupied and terminates the stale process
+    so the new dashboard server can bind cleanly without raising OSError [Errno 48].
+    """
+    try:
+        import subprocess
+        out = subprocess.check_output(["lsof", "-t", f"-i:{port}"], text=True).strip()
+        if out:
+            pids = [int(p) for p in out.split() if p]
+            current_pid = os.getpid()
+            for pid in pids:
+                if pid != current_pid:
+                    print(f"[Port Guard] Port {port} occupied by PID {pid}. Terminating old instance...")
+                    try:
+                        os.kill(pid, 15)
+                        time_mod.sleep(0.5)
+                        try:
+                            os.kill(pid, 0)
+                            os.kill(pid, 9)
+                        except OSError:
+                            pass
+                    except OSError:
+                        pass
+            time_mod.sleep(0.5)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
+    _ensure_port_available(PORT)
     print("=====================================================")
     print("SequenceAlpha Real-Time Dashboard Server Starting")
     print(f"WebSocket URL : ws://localhost:{PORT}/ws")
     print(f"REST Endpoints: http://localhost:{PORT}/api/equity-curve")
     print(f"                http://localhost:{PORT}/api/state")
+    print(f"                http://localhost:{PORT}/api/account/1")
+    print(f"                http://localhost:{PORT}/api/account/2")
+    print(f"                http://localhost:{PORT}/api/dual-summary")
     print(f"                http://localhost:{PORT}/api/symbol-chart?symbol=NSE:WELCORP-EQ")
     print(f"                http://localhost:{PORT}/api/orders")
     print(f"                http://localhost:{PORT}/api/trades")

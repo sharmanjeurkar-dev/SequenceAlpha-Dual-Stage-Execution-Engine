@@ -19,6 +19,10 @@ from Data.liquidity_screener.snapshot_store import load_snapshot
 benchmark_filename = _safe_filename(BENCHMARK_SYMBOL)
 BENCHMARK_DATA_PATH = os.path.join(HISTORICAL_DATA_PATH, benchmark_filename)
 
+NASDAQ_SYMBOL = "NASDAQ:NDX-INDEX"
+nasdaq_filename = _safe_filename(NASDAQ_SYMBOL)
+NASDAQ_DATA_PATH = os.path.join(HISTORICAL_DATA_PATH, nasdaq_filename)
+
 
 def feature_enginiering(df: pd.DataFrame, symbol) -> pd.DataFrame:
     df["symbol"] = symbol
@@ -69,7 +73,9 @@ def feature_enginiering(df: pd.DataFrame, symbol) -> pd.DataFrame:
     # Gap Fill ratio
     df["Fill"] = df["Close"] - df["Open"]
     df["Gap_Fill_Ratio"] = df["Fill"] / df["Overnight_Gap"]
-    df["Gap_Fill_Ratio"] = df["Gap_Fill_Ratio"].replace([np.inf, -np.inf], np.nan)
+    df["Gap_Fill_Ratio"] = (
+        df["Gap_Fill_Ratio"].replace([np.inf, -np.inf], 0.0).fillna(0.0)
+    )
 
     # High low distance throughout rolling year
     rolling_252_high = df["Close"].rolling(window=252, min_periods=60).max()
@@ -174,15 +180,45 @@ def add_rolling_beta(
     window: int = 60,
     return_col: str = "Returns",
 ) -> pd.DataFrame:
-    relative_index_df["Returns"] = relative_index_df["Close"].pct_change()
-    benchmark_returns = relative_index_df[return_col]
+    if "Returns" not in relative_index_df.columns:
+        benchmark_returns = relative_index_df["Close"].pct_change()
+    else:
+        benchmark_returns = relative_index_df[return_col]
     df["nifty-50-returns"] = df.index.map(benchmark_returns)
 
     rolling_cov = df[return_col].rolling(window).cov(df["nifty-50-returns"])
     rolling_var = df["nifty-50-returns"].rolling(window).var()
 
-    df["Beta_60D"] = rolling_cov / rolling_var
+    df["Beta_60D"] = rolling_cov / (rolling_var + 1e-8)
     df.drop(columns=["nifty-50-returns"], inplace=True)
+    return df
+
+
+def add_nasdaq_rolling_beta(
+    df: pd.DataFrame,
+    nasdaq_df: pd.DataFrame,
+    window: int = 60,
+    return_col: str = "Returns",
+) -> pd.DataFrame:
+    """
+    Computes rolling 60-day beta of each stock relative to the NASDAQ 100 Index.
+    Causally aligned to the Indian market calendar (reindexed & forward-filled).
+    """
+    n_df = nasdaq_df.copy()
+    n_df.index = pd.to_datetime(n_df.index)
+    if n_df.index.tz is not None:
+        n_df.index = n_df.index.tz_localize(None)
+    n_df = n_df.sort_index()
+
+    nasdaq_close_aligned = n_df["Close"].reindex(df.index).ffill().bfill()
+    nasdaq_returns = nasdaq_close_aligned.pct_change()
+    df["nasdaq-returns"] = nasdaq_returns
+
+    rolling_cov = df[return_col].rolling(window).cov(df["nasdaq-returns"])
+    rolling_var = df["nasdaq-returns"].rolling(window).var()
+
+    df["Beta_Nasdaq_60D"] = (rolling_cov / (rolling_var + 1e-8)).fillna(0.0).astype(np.float32)
+    df.drop(columns=["nasdaq-returns"], inplace=True)
     return df
 
 
@@ -224,15 +260,21 @@ def add_relative_strength(
 
 
 def add_macro_regime_features(
-    df: pd.DataFrame, benchmark_df: pd.DataFrame, date_col: str = "Datetime"
+    df: pd.DataFrame,
+    benchmark_df: pd.DataFrame,
+    nasdaq_df: pd.DataFrame | None = None,
+    date_col: str = "Datetime",
 ) -> pd.DataFrame:
     """
     Appends broad market macro regime indicators (Nifty 50 200D trend, annualized 20D vol,
-    and universe market breadth) to each row. Enables temporal neural networks to differentiate
-    bull trends from consolidation and high-volatility drawdown regimes.
+    universe market breadth, and NASDAQ 100 global momentum & relative spread).
+    Enables temporal neural networks to differentiate regimes and capital flows.
     """
     b_df = benchmark_df.copy()
-    b_df.index = pd.to_datetime(b_df.index).tz_localize(None)
+    b_idx = pd.to_datetime(b_df.index)
+    if b_idx.tz is not None:
+        b_idx = b_idx.tz_localize(None)
+    b_df.index = b_idx
     b_df = b_df.sort_index()
 
     b_sma_200 = b_df["Close"].rolling(200, min_periods=60).mean()
@@ -264,6 +306,39 @@ def add_macro_regime_features(
     else:
         df["Market_Breadth_SMA50"] = np.float32(0.5)
 
+    # NASDAQ Macro features (5D Momentum and 20D Nifty Spread)
+    if nasdaq_df is not None:
+        n_df = nasdaq_df.copy()
+        n_df.index = pd.to_datetime(n_df.index)
+        if n_df.index.tz is not None:
+            n_df.index = n_df.index.tz_localize(None)
+        n_df = n_df.sort_index()
+
+        nasdaq_aligned = n_df["Close"].reindex(b_df.index).ffill().bfill()
+
+        # 1. Macro_Nasdaq_Mom_5D (5-day return normalized by 60D vol)
+        nasdaq_5d_ret = (nasdaq_aligned / nasdaq_aligned.shift(5)) - 1
+        nasdaq_5d_vol = nasdaq_5d_ret.rolling(60, min_periods=20).std()
+        nasdaq_mom_5d = (nasdaq_5d_ret / (nasdaq_5d_vol + 1e-8)).astype(np.float32)
+
+        # 2. Macro_Nasdaq_Nifty_Spread_20D (20-day return spread)
+        nasdaq_20d_ret = (nasdaq_aligned / nasdaq_aligned.shift(20)) - 1
+        nifty_20d_ret = (b_df["Close"] / b_df["Close"].shift(20)) - 1
+        nasdaq_nifty_spread_20d = (nasdaq_20d_ret - nifty_20d_ret).astype(np.float32)
+
+        mom_map = nasdaq_mom_5d.to_dict()
+        spread_map = nasdaq_nifty_spread_20d.to_dict()
+
+        df["Macro_Nasdaq_Mom_5D"] = (
+            dt_series.map(mom_map).fillna(0.0).astype(np.float32)
+        )
+        df["Macro_Nasdaq_Nifty_Spread_20D"] = (
+            dt_series.map(spread_map).fillna(0.0).astype(np.float32)
+        )
+    else:
+        df["Macro_Nasdaq_Mom_5D"] = np.float32(0.0)
+        df["Macro_Nasdaq_Nifty_Spread_20D"] = np.float32(0.0)
+
     return df
 
 
@@ -278,6 +353,9 @@ def build_training_set(
     symbols = universe_df["symbol"].tolist()
 
     benchmark_df = pd.read_parquet(BENCHMARK_DATA_PATH)
+    nasdaq_df = (
+        pd.read_parquet(NASDAQ_DATA_PATH) if os.path.exists(NASDAQ_DATA_PATH) else None
+    )
     processed_dataframes = []
     failed_symbols = []
     failure_reason = []
@@ -302,6 +380,8 @@ def build_training_set(
             df = feature_enginiering(df, symbol)
             df = add_relative_strength(df, benchmark_df, window=WINDOW)
             df = add_rolling_beta(df, benchmark_df, window=60)
+            if nasdaq_df is not None:
+                df = add_nasdaq_rolling_beta(df, nasdaq_df, window=60)
             if target_type in ("cross_sectional_rank", "forward_rank", "rank", "forward_return"):
                 df = add_forward_returns(df, horizon=forward_horizon, col_name="Target")
             else:
@@ -323,8 +403,10 @@ def build_training_set(
         final_df["Datetime"] = final_df.index
     final_df.index.name = None
 
-    # Macro regime conditioning (A.2)
-    final_df = add_macro_regime_features(final_df, benchmark_df, date_col="Datetime")
+    # Macro regime conditioning (A.2 with NASDAQ global features)
+    final_df = add_macro_regime_features(
+        final_df, benchmark_df, nasdaq_df=nasdaq_df, date_col="Datetime"
+    )
 
     # Cross-sectional rank target normalization (New Target [-1.0, +1.0])
     if target_type in ("cross_sectional_rank", "forward_rank", "rank"):
@@ -351,6 +433,7 @@ def build_training_set(
             "relative_strength_60d",
             "relative_strength_120d",
             "Beta_60D",
+            "Beta_Nasdaq_60D",
             "Pct_52W_High",
             "Returns_5D",
             "Intraday_Return",
@@ -389,12 +472,17 @@ def walk_forward_out_of_sample_dataframe_slices(
     Enforces a minimum initial training window (default 15 months for 5-year cycle, 15 folds) so 
     rolling indicators are fully formed, with strict embargo separation and prepended encoder buffer history.
     """
-    if startDate is None:
-        startDate = df.index.min()
-    if endDate is None:
-        endDate = df.index.max()
+    if "Datetime" in df.columns:
+        date_series = pd.to_datetime(df["Datetime"])
+    else:
+        date_series = pd.to_datetime(df.index)
 
-    all_dates = pd.Series(df.index.unique()).sort_values().reset_index(drop=True)
+    if startDate is None:
+        startDate = date_series.min()
+    if endDate is None:
+        endDate = date_series.max()
+
+    all_dates = pd.Series(date_series.unique()).sort_values().reset_index(drop=True)
 
     total_months = (endDate.year - startDate.year) * 12 + (
         endDate.month - startDate.month
@@ -407,8 +495,8 @@ def walk_forward_out_of_sample_dataframe_slices(
         nextSetEndDateWithoutEmbargo = nextSetEndDate - pd.DateOffset(days=max_days)
         testNextSetEndDate = nextSetEndDate + pd.DateOffset(months=jump)
 
-        train_mask = (df.index >= startDate) & (
-            df.index <= nextSetEndDateWithoutEmbargo
+        train_mask = (date_series >= startDate) & (
+            date_series <= nextSetEndDateWithoutEmbargo
         )
 
         test_dates_before_split = all_dates[all_dates < nextSetEndDate]
@@ -420,14 +508,14 @@ def walk_forward_out_of_sample_dataframe_slices(
             buffer_start_date = all_dates.iloc[0]
 
         if testNextSetEndDate <= endDate:
-            test_mask = (df.index >= buffer_start_date) & (
-                df.index <= testNextSetEndDate
+            test_mask = (date_series >= buffer_start_date) & (
+                date_series <= testNextSetEndDate
             )
             test_slice = df[test_mask].copy()
             test_slice.attrs["eval_start_date"] = nextSetEndDate
             dfcollection.append([df[train_mask], test_slice])
         else:
-            test_mask_final = (df.index >= buffer_start_date) & (df.index <= endDate)
+            test_mask_final = (date_series >= buffer_start_date) & (date_series <= endDate)
             test_slice = df[test_mask_final].copy()
             test_slice.attrs["eval_start_date"] = nextSetEndDate
             dfcollection.append([df[train_mask], test_slice])

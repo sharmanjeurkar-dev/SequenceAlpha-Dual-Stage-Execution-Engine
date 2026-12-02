@@ -46,6 +46,7 @@ def get_browser_redirect_url() -> str | None:
     """Check open tabs/windows in Chrome and Safari using AppleScript to find the redirected URL."""
     # 1. Google Chrome check
     chrome_script = '''
+    set latestUrl to ""
     tell application "System Events"
         set isRunning to (name of processes) contains "Google Chrome"
     end tell
@@ -55,17 +56,18 @@ def get_browser_redirect_url() -> str | None:
                 repeat with t in tabs of w
                     set tabUrl to URL of t
                     if tabUrl contains "auth_code=" then
-                        return tabUrl
+                        set latestUrl to tabUrl
                     end if
                 end repeat
             end repeat
         end tell
     end if
-    return ""
+    return latestUrl
     '''
 
     # 2. Safari check
     safari_script = '''
+    set latestUrl to ""
     tell application "System Events"
         set isRunning to (name of processes) contains "Safari"
     end tell
@@ -75,13 +77,13 @@ def get_browser_redirect_url() -> str | None:
                 repeat with t in tabs of w
                     set tabUrl to URL of t
                     if tabUrl contains "auth_code=" then
-                        return tabUrl
+                        set latestUrl to tabUrl
                     end if
                 end repeat
             end repeat
         end tell
     end if
-    return ""
+    return latestUrl
     '''
 
     for script in (chrome_script, safari_script):

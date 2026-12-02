@@ -27,6 +27,8 @@ export const TerminalCommandLine: React.FC<TerminalCommandLineProps> = ({
           <span>CMD:</span>
         </span>
         <input
+          id="terminal-command-input"
+          name="terminal-command-input"
           type="text"
           value={cmd}
           onChange={(e) => setCmd(e.target.value)}

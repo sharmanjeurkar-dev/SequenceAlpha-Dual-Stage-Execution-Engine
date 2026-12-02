@@ -18,11 +18,26 @@ interface EquityPoint {
   Strategy_Normalized: number;
 }
 
-export const PortfolioEquityCurve: React.FC = () => {
+interface PortfolioEquityCurveProps {
+  equityCurve?: EquityPoint[];
+  selectedAccount?: 1 | 2;
+}
+
+export const PortfolioEquityCurve: React.FC<PortfolioEquityCurveProps> = ({
+  equityCurve,
+  selectedAccount = 1,
+}) => {
   const [timeframe, setTimeframe] = useState<'1M' | '6M' | '1Y' | '3Y' | 'ALL'>('ALL');
 
+  const sourceData = useMemo(() => {
+    if (Array.isArray(equityCurve) && equityCurve.length > 0) {
+      return equityCurve;
+    }
+    return rawEquityData as EquityPoint[];
+  }, [equityCurve]);
+
   const filteredData = useMemo(() => {
-    const data = rawEquityData as EquityPoint[];
+    const data = sourceData;
     if (timeframe === 'ALL') return data;
     const countMap: Record<string, number> = {
       '1M': 22,
@@ -32,12 +47,28 @@ export const PortfolioEquityCurve: React.FC = () => {
     };
     const take = countMap[timeframe] || data.length;
     return data.slice(-take);
-  }, [timeframe]);
+  }, [timeframe, sourceData]);
 
-  const latestPoint = rawEquityData[rawEquityData.length - 1] as EquityPoint;
-  const initialPoint = rawEquityData[0] as EquityPoint;
+  const latestPoint = sourceData[sourceData.length - 1] || {
+    Date: '',
+    Portfolio: 1000000,
+    Drawdown_Pct: 0,
+    Strategy_Normalized: 100,
+  };
+  const initialPoint = sourceData[0] || {
+    Date: '',
+    Portfolio: 1000000,
+    Drawdown_Pct: 0,
+    Strategy_Normalized: 100,
+  };
   const netReturnPct =
-    ((latestPoint.Portfolio - initialPoint.Portfolio) / initialPoint.Portfolio) * 100;
+    initialPoint.Portfolio > 0
+      ? ((latestPoint.Portfolio - initialPoint.Portfolio) / initialPoint.Portfolio) * 100
+      : 0;
+  const maxDrawdownPct = useMemo(() => {
+    const vals = sourceData.map((d) => Number(d.Drawdown_Pct || 0));
+    return vals.length > 0 ? Math.min(...vals) : -16.01;
+  }, [sourceData]);
 
   return (
     <div className="bg-[#0a0d13] border border-[#1e2633] p-4 rounded flex flex-col font-mono text-xs shadow-inner space-y-3">
@@ -49,11 +80,13 @@ export const PortfolioEquityCurve: React.FC = () => {
               PORTFOLIO AUDIT
             </span>
             <h2 className="text-base font-bold text-white tracking-wide">
-              HISTORICAL OOS EQUITY CURVE &amp; UNDERWATER DRAWDOWN (CHAMPION STRATEGY)
+              HISTORICAL OOS EQUITY CURVE &amp; UNDERWATER DRAWDOWN (ACC {selectedAccount})
             </h2>
           </div>
           <p className="text-xs text-gray-400 mt-0.5">
-            Strategy: Champion Flat -4.5% Stop + Asymmetric Skew &ge; 1.25 + p50 &gt; 0 (929 OOS daily sessions)
+            {selectedAccount === 1
+              ? `Account 1 (5Y Champion): Flat -4.5% Stop + Asymmetric Skew ≥ 1.25 + p50 > 0 (${sourceData.length} OOS sessions)`
+              : `Account 2 (10Y National): Option A Macro Gate + Decile Hurdle p50 ≥ 0.035 (${sourceData.length} OOS sessions)`}
           </p>
         </div>
 
@@ -105,7 +138,7 @@ export const PortfolioEquityCurve: React.FC = () => {
 
         <div className="bg-[#0c1118] border border-[#1e2633] p-2 rounded border-l-2 border-l-[#ff3344]">
           <div className="text-gray-400 text-[10px]">MAX DRAWDOWN</div>
-          <div className="text-sm font-extrabold text-[#ff3344] mt-0.5">-16.01%</div>
+          <div className="text-sm font-extrabold text-[#ff3344] mt-0.5">{maxDrawdownPct.toFixed(2)}%</div>
           <div className="text-[10px] text-gray-400">Calmar Ratio: 2.92</div>
         </div>
 

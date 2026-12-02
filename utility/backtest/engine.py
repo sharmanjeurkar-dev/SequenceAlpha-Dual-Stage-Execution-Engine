@@ -111,11 +111,16 @@ def is_predictions_cache_stale(cache_path=OUTPUT_CACHE_PATH, checkpoint_dir="mod
     return False
 
 
-def build_nifty_regime_map(benchmark_path="Data/historical_data/data/NSE_NIFTY50-INDEX.parquet") -> dict:
+def build_nifty_regime_map(
+    benchmark_path="Data/historical_data/data/NSE_NIFTY50-INDEX.parquet",
+    nasdaq_path="Data/historical_data/data/NASDAQ_NDX-INDEX.parquet",
+    include_nasdaq=False,
+) -> dict:
     """
-    Computes daily Nifty 50 macro regime map:
+    Computes daily macro regime map:
     True = Bull / Normal regime
     False = Bear / Correction regime (Nifty < 200D SMA OR (Nifty < 50D SMA and annualized 20D vol > 15%))
+    If include_nasdaq=True, also gates on NASDAQ 100 global trend & tech volatility shocks.
     """
     if not os.path.exists(benchmark_path):
         return {}
@@ -132,6 +137,22 @@ def build_nifty_regime_map(benchmark_path="Data/historical_data/data/NSE_NIFTY50
         ann_vol_20 = daily_ret.rolling(20, min_periods=10).std() * np.sqrt(252)
 
         is_bull = ~((bench_df["Close"] < sma_200) | ((bench_df["Close"] < sma_50) & (ann_vol_20 > 0.15)))
+
+        if include_nasdaq and os.path.exists(nasdaq_path):
+            ndx_df = pd.read_parquet(nasdaq_path)
+            ndx_df.index = pd.to_datetime(ndx_df.index)
+            if ndx_df.index.tz is not None:
+                ndx_df.index = ndx_df.index.tz_localize(None)
+            ndx_df = ndx_df.sort_index()
+
+            ndx_aligned = ndx_df["Close"].reindex(bench_df.index).ffill().bfill()
+            ndx_sma_200 = ndx_aligned.rolling(200, min_periods=40).mean()
+            ndx_sma_50 = ndx_aligned.rolling(50, min_periods=20).mean()
+            ndx_ann_vol_20 = ndx_aligned.pct_change().rolling(20, min_periods=10).std() * np.sqrt(252)
+
+            nasdaq_risk_off = (ndx_aligned < ndx_sma_200) | ((ndx_aligned < ndx_sma_50) & (ndx_ann_vol_20 > 0.22))
+            is_bull = is_bull & (~nasdaq_risk_off)
+
         return {dt.date(): bool(val) for dt, val in is_bull.items()}
     except Exception:
         return {}
@@ -153,6 +174,16 @@ def run_backtest(
     enforce_strict_horizon=True,
     enable_realistic_gap_fill=True,
     predictions_path=None,
+    include_nasdaq_regime=False,
+    regime_map=None,
+    p10_floor=None,
+    max_uncertainty_spread=None,
+    require_trend_filter=False,
+    min_score=None,
+    filter_news_breakout=False,
+    news_breakout_return_thresh=0.05,
+    news_breakout_gap_thresh=0.035,
+    news_breakout_vol_mult=2.0,
 ):
     """
     Executes the full event-driven Backtrader simulation using Rolling Cohorts (Strategy C).
@@ -209,7 +240,8 @@ def run_backtest(
     feeds = load_candidate_feeds(oos_df)
     if not feeds:
         raise RuntimeError("No valid data feeds could be created!")
-    regime_map = build_nifty_regime_map()
+    if regime_map is None:
+        regime_map = build_nifty_regime_map(include_nasdaq=include_nasdaq_regime)
 
     # 3. Initialize Cerebro
     cerebro = bt.Cerebro()
@@ -219,8 +251,7 @@ def run_backtest(
     cerebro.broker.set_coc(True)  # Cheat-On-Close: instant settlement of sales into available cash
 
     # Add Strategy: Rolling Overlapping Cohorts
-    cerebro.addstrategy(
-        TFTRollingCohortsStrategy,
+    strat_kwargs = dict(
         total_positions=total_positions,
         holding_bars=holding_bars,
         daily_cohort_size=cohort_size,
@@ -234,6 +265,21 @@ def run_backtest(
         enable_realistic_gap_fill=enable_realistic_gap_fill,
         verbose=verbose,
     )
+    if min_score is not None:
+        strat_kwargs["min_score"] = min_score
+    if p10_floor is not None:
+        strat_kwargs["p10_floor"] = p10_floor
+    if max_uncertainty_spread is not None:
+        strat_kwargs["max_uncertainty_spread"] = max_uncertainty_spread
+    if require_trend_filter:
+        strat_kwargs["require_trend_filter"] = require_trend_filter
+    if filter_news_breakout:
+        strat_kwargs["filter_news_breakout"] = True
+        strat_kwargs["news_breakout_return_thresh"] = news_breakout_return_thresh
+        strat_kwargs["news_breakout_gap_thresh"] = news_breakout_gap_thresh
+        strat_kwargs["news_breakout_vol_mult"] = news_breakout_vol_mult
+
+    cerebro.addstrategy(TFTRollingCohortsStrategy, **strat_kwargs)
 
     # Add Candidate Stock Data feeds
     for sym, feed in feeds.items():
@@ -302,7 +348,8 @@ def run_backtest(
     print(f"Ending Portfolio:   ₹{final_val:,.2f}")
     print(f"Net Profit / Loss:  ₹{net_pnl:+,.2f} ({total_return_pct:+.2f}%)")
     print(f"Annualized Return:  {cagr:.2f}% CAGR")
-    print(f"Annualized Sharpe:  {sharpe_val:.2f} (Risk-Free: 6.5%)")
+    sharpe_str = f"{sharpe_val:.2f}" if sharpe_val is not None else "N/A"
+    print(f"Annualized Sharpe:  {sharpe_str} (Risk-Free: 6.5%)")
     print(f"Max Drawdown:       {max_dd:.2f}% (Duration: {max_dd_len} bars)")
     print(f"Total Closed Trades:{total_trades} (Full Cohort Positions)")
     print(f"Winning Trades:     {won_trades} ({win_rate:.1f}% Positive-Return Exits)")

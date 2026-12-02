@@ -7,7 +7,10 @@ and uncapped cash-aware daily cohort rebalancing.
 import json
 import os
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+
+BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
 class PortfolioStateManager:
@@ -31,10 +34,10 @@ class PortfolioStateManager:
         quarantine_bars: int = 5,
         min_score: float = 0.0,                 # Conviction gate: require positive p50 > 0.0
         min_upside_skew: float = 1.25,          # Upside/Downside skew filter: p90 / |p10| >= 1.25
-        bear_cohort_size: int = 1,              # Reduced daily cohort size during Nifty 50 bear regime
-        bear_cash_buffer: float = 0.25,         # Elevated cash buffer during Nifty 50 bear regime
+        bear_cohort_size: int = 1,              # Reduced daily cohort size during bear/risk-off regime (Option A)
+        bear_cash_buffer: float = 0.30,         # Elevated cash buffer during bear/risk-off regime (30% per Option A)
     ):
-        self.state_file = state_file
+        self.state_file = state_file if os.path.isabs(state_file) else os.path.join(BASE_DIR, state_file)
         self.total_positions = total_positions
         self.holding_bars = holding_bars
         self.daily_cohort_size = daily_cohort_size
@@ -86,11 +89,30 @@ class PortfolioStateManager:
     def load_state(self) -> dict:
         if os.path.exists(self.state_file):
             try:
+                self._last_loaded_mtime = os.path.getmtime(self.state_file)
                 with open(self.state_file, "r") as f:
                     return json.load(f)
             except Exception:
                 pass
+        self._last_loaded_mtime = 0.0
         return self._default_state()
+
+    def sync_state_from_disk(self) -> bool:
+        """Reloads self.state from disk if the state file was modified externally."""
+        if os.path.exists(self.state_file):
+            try:
+                mtime = os.path.getmtime(self.state_file)
+                if mtime > getattr(self, "_last_loaded_mtime", 0.0):
+                    with open(self.state_file, "r") as f:
+                        new_state = json.load(f)
+                    if "live_quotes" in getattr(self, "state", {}) and "live_quotes" not in new_state:
+                        new_state["live_quotes"] = self.state["live_quotes"]
+                    self.state = new_state
+                    self._last_loaded_mtime = mtime
+                    return True
+            except Exception:
+                pass
+        return False
 
     def save_state(self):
         self.state["last_updated"] = datetime.now().isoformat()
@@ -98,6 +120,10 @@ class PortfolioStateManager:
         with open(temp_file, "w") as f:
             json.dump(self.state, f, indent=2)
         os.replace(temp_file, self.state_file)
+        try:
+            self._last_loaded_mtime = os.path.getmtime(self.state_file)
+        except Exception:
+            pass
 
     def process_intraday_ticks(self, current_prices: Dict[str, float]) -> List[dict]:
         """
@@ -107,6 +133,7 @@ class PortfolioStateManager:
         - Emergency Cut: Drop 100% shares if loss >= -4.5%
         - Dynamic Trailing: Exit remaining 50% shares if trailing stop breached
         """
+        self.sync_state_from_disk()
         actions = []
         for s in self.state["slots"]:
             sym = s["symbol"]
@@ -209,6 +236,33 @@ class PortfolioStateManager:
         self.save_state()
         return actions
 
+    def _compute_trading_days_held(self, entry_date_str: Optional[str], as_of_date_str: str) -> int:
+        """
+        Computes the number of actual market trading days elapsed between entry_date and as_of_date.
+        Guarantees idempotent, calendar-accurate holding bar calculation (never prematurely exits).
+        """
+        if not entry_date_str:
+            return 0
+        if not hasattr(self, "_trading_calendar") or not getattr(self, "_trading_calendar", None):
+            try:
+                import pandas as pd
+                from Data.feature_engineering import BENCHMARK_DATA_PATH
+                if os.path.exists(BENCHMARK_DATA_PATH):
+                    b_df = pd.read_parquet(BENCHMARK_DATA_PATH)
+                    self._trading_calendar = sorted(b_df.index.strftime("%Y-%m-%d").unique())
+                else:
+                    self._trading_calendar = []
+            except Exception:
+                self._trading_calendar = []
+
+        if getattr(self, "_trading_calendar", None):
+            days = [d for d in self._trading_calendar if entry_date_str < d <= as_of_date_str]
+            return len(days)
+
+        import pandas as pd
+        b_days = len(pd.bdate_range(start=entry_date_str, end=as_of_date_str)) - 1
+        return max(0, b_days)
+
     def plan_eod_rebalance(
         self,
         candidates: List[Tuple[str, float]],
@@ -216,13 +270,30 @@ class PortfolioStateManager:
         current_prices: Dict[str, float] = None,
         volatilities: Dict[str, float] = None,
         upside_skews: Dict[str, float] = None,
-        is_bear_regime: bool = False,
+        is_bear_regime: Optional[bool] = None,
+        macro_regime_info: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[dict], List[dict]]:
         """
         Executes Day-5 cohort rollover, liquidates expiring/losing slots,
         and deploys available capital into top candidates without arbitrary caps.
         Returns: (exit_orders, buy_orders)
         """
+        self.sync_state_from_disk()
+        if is_bear_regime is None or macro_regime_info is None:
+            try:
+                from utility.paper_trade.macro_regime import evaluate_live_macro_regime
+                resolved_regime = evaluate_live_macro_regime()
+                if is_bear_regime is None:
+                    is_bear_regime = resolved_regime.get("is_bear_regime", False)
+                if macro_regime_info is None:
+                    macro_regime_info = resolved_regime
+            except Exception:
+                if is_bear_regime is None:
+                    is_bear_regime = False
+
+        if macro_regime_info is not None:
+            self.state["macro_regime"] = macro_regime_info
+
         if liquid_cash is None:
             liquid_cash = self.state.get("cash_balance", 1_000_000.0)
         if current_prices is None:
@@ -233,11 +304,12 @@ class PortfolioStateManager:
         exit_orders = []
         buy_orders = []
 
-        # 1. Update holding bars and identify expiring slots
+        # 1. Update holding bars idempotently based on calendar trading days elapsed
+        today_iso = datetime.now().date().isoformat()
         expiring_slots = []
         for s in self.state["slots"]:
             if s["symbol"] is not None:
-                s["holding_bar"] += 1
+                s["holding_bar"] = self._compute_trading_days_held(s.get("entry_date"), today_iso)
                 if s["holding_bar"] >= self.holding_bars:
                     expiring_slots.append(s)
             else:
@@ -248,7 +320,7 @@ class PortfolioStateManager:
         for s in expiring_slots:
             sym = s["symbol"]
             if sym is not None and s["current_shares"] > 0:
-                price = current_prices.get(sym, s["entry_price"] or 100.0)
+                price = current_prices.get(sym, float(s.get("entry_price") or s.get("ltp") or 0.0))
                 exit_orders.append({
                     "action": "DAY_5_EXPIRY_EXIT",
                     "slot_id": s["slot_id"],
@@ -308,7 +380,7 @@ class PortfolioStateManager:
         total_portfolio_value = liquid_cash + expected_sales_proceeds
         for s in self.state["slots"]:
             if s["symbol"] is not None:
-                px = current_prices.get(s["symbol"], s["entry_price"] or 100.0)
+                px = current_prices.get(s["symbol"], float(s.get("entry_price") or s.get("ltp") or 0.0))
                 total_portfolio_value += s["current_shares"] * px
 
         effective_cash_buffer = max(self.cash_buffer, self.bear_cash_buffer) if is_bear_regime else self.cash_buffer
@@ -331,7 +403,10 @@ class PortfolioStateManager:
         for i, s in enumerate(slots_to_fill):
             if i < len(chosen_picks):
                 sym = chosen_picks[i]
-                price = current_prices.get(sym, 100.0)
+                price = current_prices.get(sym)
+                if price is None or price <= 0:
+                    print(f"[StateManager] Skipping {sym}: No valid verified market price in current_prices")
+                    continue
                 vol = volatilities.get(sym, 0.025)
                 stock_cash = cohort_budget * weights[i]
                 shares = int(stock_cash / (price * 1.003))

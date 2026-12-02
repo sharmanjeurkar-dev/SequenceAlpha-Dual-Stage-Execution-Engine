@@ -39,32 +39,55 @@ export const OrderBlotter: React.FC<OrderBlotterProps> = ({ orders, onSimulateFi
               <th className="p-1.5">QTY</th>
               <th className="p-1.5">FILL PX</th>
               <th className="p-1.5">TURNOVER</th>
+              <th className="p-1.5 text-right">REALIZED PNL</th>
               <th className="p-1.5">FEES</th>
               <th className="p-1.5">STATUS</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#151d28]">
-            {orders.map((o, idx) => (
-              <tr key={`${o.order_id}-${idx}`} className="hover:bg-[#121924]">
-                <td className="p-1.5 text-gray-400">{o.timestamp.replace('2026-', '')}</td>
-                <td
-                  className={`p-1.5 font-bold ${
-                    o.side === 'BUY' ? 'text-[#00ff66]' : 'text-[#ff3344]'
-                  }`}
-                >
-                  {o.side}
-                </td>
-                <td className="p-1.5 font-bold text-white">{o.symbol.replace('NSE:', '')}</td>
-                <td className="p-1.5 text-cyan-400 text-[10px]">{o.action}</td>
-                <td className="p-1.5 text-gray-300">{o.quantity}</td>
-                <td className="p-1.5 text-white font-bold">₹{o.fill_price.toFixed(2)}</td>
-                <td className="p-1.5 text-gray-300">
-                  ₹{o.turnover.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                </td>
-                <td className="p-1.5 text-[#ff9900]">₹{o.commission.toFixed(2)}</td>
-                <td className="p-1.5 text-[#00ff66] font-bold">{o.status}</td>
-              </tr>
-            ))}
+            {orders.map((o, idx) => {
+              const isSell = o.side === 'SELL';
+              const pnlVal = o.pnl !== undefined && o.pnl !== null ? Number(o.pnl) : null;
+              const pnlPct = o.pnl_pct !== undefined && o.pnl_pct !== null ? Number(o.pnl_pct) : null;
+              const isWin = pnlVal !== null && pnlVal > 0;
+              const isLoss = pnlVal !== null && pnlVal < 0;
+
+              return (
+                <tr key={`${o.order_id}-${idx}`} className="hover:bg-[#121924]">
+                  <td className="p-1.5 text-gray-400">{o.timestamp.replace('2026-', '')}</td>
+                  <td
+                    className={`p-1.5 font-bold ${
+                      o.side === 'BUY' ? 'text-[#00ff66]' : 'text-[#ff3344]'
+                    }`}
+                  >
+                    {o.side}
+                  </td>
+                  <td className="p-1.5 font-bold text-white">{o.symbol.replace('NSE:', '')}</td>
+                  <td className="p-1.5 text-cyan-400 text-[10px]">{o.action}</td>
+                  <td className="p-1.5 text-gray-300">{o.quantity}</td>
+                  <td className="p-1.5 text-white font-bold">₹{o.fill_price.toFixed(2)}</td>
+                  <td className="p-1.5 text-gray-300">
+                    ₹{o.turnover.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                  </td>
+                  <td className="p-1.5 text-right font-bold whitespace-nowrap">
+                    {isSell && pnlVal !== null ? (
+                      <span className={isWin ? 'text-[#00ff66]' : isLoss ? 'text-[#ff3344]' : 'text-gray-300'}>
+                        {isWin ? '+' : ''}₹{pnlVal.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                        {pnlPct !== null && (
+                          <span className="text-[10px] ml-1 font-normal opacity-85">
+                            ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(2)}%)
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span className="text-gray-600 font-normal">—</span>
+                    )}
+                  </td>
+                  <td className="p-1.5 text-[#ff9900]">₹{o.commission.toFixed(2)}</td>
+                  <td className="p-1.5 text-[#00ff66] font-bold">{o.status}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

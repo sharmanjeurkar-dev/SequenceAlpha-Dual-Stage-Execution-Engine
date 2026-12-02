@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import numpy as np
 import pandas as pd
 import torch
-from pytorch_forecasting import TemporalFusionTransformer
+from pytorch_forecasting import TemporalFusionTransformer, TimeSeriesDataSet
+from pytorch_forecasting.data import TorchNormalizer
 
 from Data.feature_engineering import (
     build_training_set,
@@ -20,10 +21,10 @@ from Data.feature_engineering import (
 )
 from Executables.model_execute import (
     GROUP,
+    MAX_ENCODER_LENGTH,
     MAX_PRED_LENGTH,
     TARGET,
     TIMEIDX,
-    build_dataset,
     features,
 )
 
@@ -32,13 +33,36 @@ OUTPUT_CACHE_PATH = os.path.abspath(
 )
 
 
+def build_dataset(train_df, test_df):
+    train_clean = train_df.reset_index(drop=True) if not train_df.index.is_unique else train_df
+    test_clean = test_df.reset_index(drop=True) if not test_df.index.is_unique else test_df
+    training = TimeSeriesDataSet(
+        train_clean,
+        time_idx=TIMEIDX,
+        target=TARGET,
+        group_ids=[GROUP],
+        max_encoder_length=MAX_ENCODER_LENGTH,
+        max_prediction_length=MAX_PRED_LENGTH,
+        time_varying_known_reals=[],
+        time_varying_unknown_reals=features,
+        target_normalizer=TorchNormalizer(method="identity"),
+        allow_missing_timesteps=True,
+        add_relative_time_idx=True,
+        add_target_scales=False,
+    )
+    validation = training.from_dataset(training, test_df, stop_randomization=True)
+    train_dl = training.to_dataloader(train=True, batch_size=256, num_workers=0, shuffle=True)
+    val_dl = validation.to_dataloader(train=False, batch_size=256, num_workers=0, shuffle=False)
+    return training, validation, train_dl, val_dl
+
+
 def generate_oos_predictions(
     checkpoint_dir=None,
     output_cache_path=None,
     jump=3,
     max_days=10,
     min_train_months=15,
-    lookback_years=5,
+    lookback_years=None,
 ):
     if checkpoint_dir is None:
         checkpoint_dir = os.getenv("MODEL_CHECKPOINT_DIR", "models/saved")

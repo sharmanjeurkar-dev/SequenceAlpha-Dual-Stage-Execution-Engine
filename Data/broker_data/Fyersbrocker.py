@@ -95,7 +95,7 @@ class FyersBrocker(BrockerInterface):
             raise FileNotFoundError(
                 f"❌ Authentication failed: Could not find the file at {token_path}"
             )
-        load_dotenv(dotenv_path=token_path)
+        load_dotenv(dotenv_path=token_path, override=True)
         token = os.getenv("FYERS_ACCESS_TOKEN")
         if not token:
             raise ValueError(
@@ -104,6 +104,69 @@ class FyersBrocker(BrockerInterface):
             )
 
         return token
+
+    def reload_token(self) -> bool:
+        """
+        Reloads FYERS_ACCESS_TOKEN from access_token.env and re-initializes self.fyers.
+        Returns True if the reloaded token is valid, False otherwise.
+        """
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        token_path = os.path.join(base_dir, "access_token.env")
+        if not os.path.exists(token_path):
+            print(f"❌ [FyersBroker] Token file not found at {token_path}")
+            return False
+
+        load_dotenv(dotenv_path=token_path, override=True)
+        new_token = os.getenv("FYERS_ACCESS_TOKEN")
+        if not new_token:
+            print("❌ [FyersBroker] 'FYERS_ACCESS_TOKEN' not found in access_token.env")
+            return False
+
+        self.token = new_token
+        self.fyers = FyersModel(
+            client_id=self.client_id, token=self.token, is_async=False, log_path=""
+        )
+
+        try:
+            prof = self.fyers.get_profile()
+            return prof is not None and prof.get("code") == 200
+        except Exception:
+            return False
+
+    def is_authenticated(self) -> bool:
+        """
+        Verifies if the current session token is valid with a live profile call.
+        If invalid, attempts a reload from access_token.env.
+        """
+        try:
+            prof = self.fyers.get_profile()
+            if prof and prof.get("code") == 200:
+                return True
+        except Exception:
+            pass
+
+        return self.reload_token()
+
+    @staticmethod
+    def _is_auth_error(response: dict | None) -> bool:
+        if not response or not isinstance(response, dict):
+            return False
+        code = response.get("code")
+        if code is None and isinstance(response.get("Error"), dict):
+            code = response.get("Error", {}).get("code")
+        if code in (-15, -16, -99, 401, 403):
+            return True
+        msg = str(response.get("message", "")) + " " + str(response.get("Error", ""))
+        lower_msg = msg.lower()
+        if (
+            "not authenticate" in lower_msg
+            or "valid token" in lower_msg
+            or "session expired" in lower_msg
+            or "invalid token" in lower_msg
+            or "token expired" in lower_msg
+        ):
+            return True
+        return False
 
     # Sanity check for login
     def validate_token(self):
@@ -148,6 +211,24 @@ class FyersBrocker(BrockerInterface):
                 except Exception as e:
                     print(f"Failed fetching of chunk due to error: {e}")
                     continue
+
+                if self._is_auth_error(response):
+                    print(f"⚠️ [FyersBroker] Auth error detected: {response}. Attempting token reload...")
+                    if self.reload_token():
+                        print("✅ [FyersBroker] Token reloaded successfully. Retrying request...")
+                        try:
+                            response = self.fyers.history(data=data)
+                        except Exception as e:
+                            print(f"Failed retry after token reload: {e}")
+                            continue
+                    else:
+                        print("❌ [FyersBroker] Token reload failed. Token on disk is expired or invalid.")
+                        raise PermissionError(
+                            "Fyers session token expired. Please run 'python auth/auth.py' to generate a valid token."
+                        )
+
+                if response.get("code") == -360:
+                    return None
 
                 if "candles" in response and response["candles"]:
                     # Create a dataframe for this chunk
@@ -232,6 +313,18 @@ class FyersBrocker(BrockerInterface):
                     print(f"Chunk {i} attempt {attempt} raised an error: {e}")
                     time.sleep(RETRY_DELAY_SECOND)
                     continue
+
+                if self._is_auth_error(response):
+                    print(f"⚠️ [FyersBroker] Auth error in quotes: {response}. Attempting token reload...")
+                    if self.reload_token():
+                        try:
+                            response = self.fyers.quotes(data)
+                        except Exception as e:
+                            print(f"Retry quotes after token reload failed: {e}")
+                            continue
+                    else:
+                        print("❌ [FyersBroker] Token reload failed during quotes.")
+                        return None
 
                 if response and response.get("d"):
                     # one API call already returned the whole chunk -- just parse it
@@ -653,6 +746,8 @@ class FyersBrocker(BrockerInterface):
                 symbol=symbol, resolution="1D", DAYS=lookback_days, end_date=end_date
             )
             return data
+        except PermissionError:
+            raise
         except Exception as e:
             print(
                 f"Failed to load the data for the given symbol and time period with error:\n {e}"

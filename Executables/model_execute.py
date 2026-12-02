@@ -1,17 +1,16 @@
+import gc
 import os
+import pickle
 import sys
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-import pickle
-
 import lightning.pytorch as pl
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
-from lightning.pytorch.callbacks import EarlyStopping
+from lightning.pytorch.callbacks import Callback, EarlyStopping
 from pytorch_forecasting import TemporalFusionTransformer, TimeSeriesDataSet
 from pytorch_forecasting.data import TorchNormalizer
 from scipy.stats import spearmanr
@@ -37,7 +36,6 @@ EMBARGO_HOURS = 2
 RESOLUTION = "1D"
 DAYS = 365
 TOTAL_CHUNKS = 5
-LOOKBACK_YEARS = 5
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CHECKPOINT_DIR = os.getenv(
     "MODEL_CHECKPOINT_DIR", os.path.join(BASE_DIR, "models", "saved")
@@ -54,6 +52,7 @@ features = [
     # "relative_strength_120d",
     "Vol_Percentile_Rank",
     "Beta_60D",
+    "Beta_Nasdaq_60D",
     "Pct_52W_High",
     "Returns_5D",
     "Intraday_Return",
@@ -67,15 +66,46 @@ features = [
     "Macro_Nifty_Trend_200D",
     "Macro_Nifty_Vol_20D",
     "Market_Breadth_SMA50",
+    "Macro_Nasdaq_Mom_5D",
+    "Macro_Nasdaq_Nifty_Spread_20D",
 ]
 
 
-def build_dataset(train_df, test_df):
-    training = TimeSeriesDataSet(
-        train_df,
-        time_idx="timeidx",
-        target="Target",
-        group_ids=["symbol"],
+class MacMemoryCleanupCallback(Callback):
+    """
+    Automated memory flush callback for Apple Silicon (M-series) Unified Memory.
+    Triggers Python garbage collection and clears PyTorch MPS cache at the end of training
+    and upon any unexpected exception.
+    """
+
+    def on_train_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
+        gc.collect()
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+
+    def on_exception(
+        self,
+        trainer: pl.Trainer,
+        pl_module: pl.LightningModule,
+        exception: BaseException,
+    ) -> None:
+        gc.collect()
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+
+
+def build_master_dataset(df: pd.DataFrame) -> TimeSeriesDataSet:
+    """
+    Instantiates the master TimeSeriesDataSet exactly ONCE across the entire dataset.
+    Individual walk-forward folds slice directly from this master instance via .filter(),
+    avoiding redundant categorical scanning, normalizer refitting, and tensor reallocation.
+    """
+    df_clean = df.reset_index(drop=True) if not df.index.is_unique else df
+    return TimeSeriesDataSet(
+        df_clean,
+        time_idx=TIMEIDX,
+        target=TARGET,
+        group_ids=[GROUP],
         max_encoder_length=MAX_ENCODER_LENGTH,
         max_prediction_length=MAX_PRED_LENGTH,
         time_varying_known_reals=[],
@@ -85,20 +115,6 @@ def build_dataset(train_df, test_df):
         add_relative_time_idx=True,
         add_target_scales=False,
     )
-
-    validation = training.from_dataset(
-        training,
-        test_df,
-        stop_randomization=True,
-    )
-
-    train_dataloader = training.to_dataloader(
-        train=True, batch_size=256, num_workers=0, shuffle=True
-    )
-    validation_dataloader = validation.to_dataloader(
-        train=False, batch_size=256, num_workers=0, shuffle=False
-    )
-    return training, validation, train_dataloader, validation_dataloader
 
 
 def model_and_trainer_setup(training: TimeSeriesDataSet):
@@ -121,14 +137,11 @@ def model_and_trainer_setup(training: TimeSeriesDataSet):
     )
 
     trainer = pl.Trainer(
-        max_epochs=35,  # Down from 100
-        accelerator="mps"
-        if torch.backends.mps.is_available()
-        else "cuda"
-        if torch.cuda.is_available()
-        else "cpu",
+        max_epochs=30,
+        accelerator="mps" if torch.backends.mps.is_available() else "cpu",
+        devices=1,
         gradient_clip_val=0.1,
-        callbacks=[early_stop],
+        callbacks=[early_stop, MacMemoryCleanupCallback()],
         logger=False,
         enable_checkpointing=False,
         enable_progress_bar=True,
@@ -137,17 +150,19 @@ def model_and_trainer_setup(training: TimeSeriesDataSet):
 
 
 def compute_fold_metrics(
-    model, val_dl, validation_dataset, test_df, fold_id, eval_start_date=None
+    model, val_dl, test_df, fold_id, eval_start_date=None, validation_dataset=None
 ):
-    raw_preds = model.predict(val_dl, mode="quantiles", return_index=True)
-    preds = raw_preds.output
-    index_df = raw_preds.index
+    with torch.no_grad():
+        raw_preds = model.predict(val_dl, mode="quantiles", return_index=True)
+        preds = raw_preds.output.detach().cpu().numpy()
+        index_df = raw_preds.index
+
     quantiles = model.loss.quantiles
     p10_idx = quantiles.index(min(quantiles, key=lambda q: abs(q - 0.1)))
     p50_idx = quantiles.index(min(quantiles, key=lambda q: abs(q - 0.5)))
     p90_idx = quantiles.index(min(quantiles, key=lambda q: abs(q - 0.9)))
 
-    preds = preds.squeeze(1).numpy()
+    preds = preds.squeeze(1) if preds.ndim == 3 else preds
     merged = index_df.copy()
     merged["pred_p10"] = preds[:, p10_idx]
     merged["pred_p50"] = preds[:, p50_idx]
@@ -228,11 +243,12 @@ def decile_spread(
     tpct=0.1,
     min_stocks_per_decile: int = 5,
 ):
-    raw_preds = model.predict(
-        validation_dataloader, mode="quantiles", return_index=True
-    )
-    preds = raw_preds.output.squeeze().numpy()
-    index_df = raw_preds.index
+    with torch.no_grad():
+        raw_preds = model.predict(
+            validation_dataloader, mode="quantiles", return_index=True
+        )
+        preds = raw_preds.output.squeeze().detach().cpu().numpy()
+        index_df = raw_preds.index
 
     merged = index_df.copy()
     merged["p10"] = preds[:, 0]
@@ -302,6 +318,8 @@ def decile_spread(
 
 
 def plot_model_output(model, validation_dataloader):
+    import matplotlib.pyplot as plt
+
     predictions = model.predict(validation_dataloader, return_y=True)
     pred_values = predictions.output.cpu().numpy().flatten()
     actual_values = predictions.y[0].cpu().numpy().flatten()
@@ -315,7 +333,7 @@ def plot_model_output(model, validation_dataloader):
     plt.axvline(0, color="gray", linewidth=0.5, linestyle="--")
     plt.tight_layout()
     plt.savefig("predicted_vs_actual.png", dpi=150)
-    plt.show()
+    plt.close()
 
     raw_predictions = model.predict(validation_dataloader, mode="raw", return_x=True)
 
@@ -323,9 +341,9 @@ def plot_model_output(model, validation_dataloader):
     model.plot_interpretation(interpretation)
     plt.tight_layout()
     plt.savefig("tft_interpretation.png", dpi=150)
-    plt.show()
+    plt.close()
 
-    raw_preds = raw_predictions.output.prediction.cpu().numpy()
+    raw_preds = raw_predictions.output.prediction.detach().cpu().numpy()
 
     p10 = raw_preds[:, 0, 0]
     p50 = raw_preds[:, 0, 1]
@@ -356,18 +374,72 @@ def plot_model_output(model, validation_dataloader):
     plt.legend()
     plt.tight_layout()
     plt.savefig("quantile_coverage.png", dpi=150)
-    plt.show()
+    plt.close()
 
 
-def run_walk_forward_pipeline(
-    start_fold: int = 0,
-    end_fold: int | None = None,
-    jump: int = 3,
-    min_train_months: int = 15,
-    lookback_years: int = 5,
-    checkpoint_dir: str = CHECKPOINT_DIR,
-):
-    os.makedirs(checkpoint_dir, exist_ok=True)
+def run_single_fold(
+    fold_id: int,
+    train_dl,
+    val_dl,
+    master_dataset: TimeSeriesDataSet,
+    test_df: pd.DataFrame,
+    eval_start_date=None,
+    is_last_fold: bool = False,
+) -> tuple[dict, pd.DataFrame, dict]:
+    """
+    Executes a single walk-forward fold inside a strictly scoped execution frame.
+    Ensures model, trainer, and dataloaders are completely dereferenced and destroyed
+    by Python's garbage collector and MPS cache is flushed before returning.
+    """
+    model, trainer = model_and_trainer_setup(training=master_dataset)
+
+    trainer.fit(
+        model=model,
+        train_dataloaders=train_dl,
+        val_dataloaders=val_dl,
+    )
+
+    metrics = compute_fold_metrics(
+        model=model,
+        val_dl=val_dl,
+        test_df=test_df,
+        fold_id=fold_id,
+        eval_start_date=eval_start_date,
+    )
+
+    backtest_df, mean_spread, std_spread, win_rate, sharpe = decile_spread(
+        model=model,
+        validation_dataloader=val_dl,
+        test_df=test_df,
+        fold_id=fold_id,
+        eval_start_date=eval_start_date,
+    )
+
+    ckpt_path = os.path.join(CHECKPOINT_DIR, f"model_fold_{fold_id}")
+    trainer.save_checkpoint(ckpt_path)
+
+    if is_last_fold:
+        trainer.save_checkpoint(os.path.join(CHECKPOINT_DIR, "tft_model.ckpt"))
+        plot_model_output(model=model, validation_dataloader=val_dl)
+
+    spread_summary = {
+        "Fold_id": fold_id,
+        "Mean_spread": mean_spread,
+        "Std_spread": std_spread,
+        "Win rate %": win_rate,
+        "Sharpe Ratio": sharpe,
+    }
+
+    # Explicitly dereference all fold objects to reclaim Apple Silicon unified memory
+    del model, trainer, train_dl, val_dl
+    gc.collect()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+    return metrics, backtest_df, spread_summary
+
+
+def run_walk_forward_pipeline():
     # Scan the universe, screen the right symbols, download the historical data for timedelta greater than one day
     all_items = os.listdir(HISTORICAL_DATA_PATH)
     if all_items:
@@ -399,73 +471,85 @@ def run_walk_forward_pipeline(
                 )
 
     df, _ = build_training_set(snapshot_date=datetime.strftime(TODAY, "%Y-%m-%d"))
-    if lookback_years is not None:
-        start_date = TODAY - pd.DateOffset(years=lookback_years)
-        df = df[df["Datetime"] >= start_date].copy()
-        print(f"Filtered dataset to {lookback_years}-year training cycle ({start_date.date()} to {TODAY.date()}): {len(df):,} rows")
-
     float64_cols = df.select_dtypes(include=["float64"]).columns
     df[float64_cols] = df[float64_cols].astype(np.float32)
     df[features] = df[features].astype(np.float32)
     df.dropna(inplace=True)
-    df = df.sort_values(by=["symbol", "Datetime"])
-    print(f"\t \t Clean dataset rows: {len(df)} \t \t")
+    df = df.sort_values(by=["symbol", "Datetime"]).reset_index(drop=True)
+    print(f"\t \t Clean dataset rows: {len(df):,} \t \t")
 
-    # WalkForward Slicing for training and Out of sample Validation (5-year cycle: 15 folds)
-    df_acc_folds = walk_forward_out_of_sample_dataframe_slices(
-        df=df,
-        jump=jump,
-        min_train_months=min_train_months,
+    # Step 2: Instantiate master TimeSeriesDataSet ONCE outside the 39-fold loop
+    print("\n" + "=" * 65)
+    print("STEP 2: Building Master TimeSeriesDataSet ONCE for all folds...")
+    print("=" * 65)
+    master_dataset = build_master_dataset(df)
+    print(
+        f"Master TimeSeriesDataSet created successfully with {len(master_dataset):,} samples."
     )
-    print(f"Generated {len(df_acc_folds)} walk-forward folds across 5-year dataset.")
+
+    # WalkForward Slicing for training and Out of sample Validation
+    df_acc_folds = walk_forward_out_of_sample_dataframe_slices(df=df)
+    print(f"Generated {len(df_acc_folds)} walk-forward folds.")
     results = []
     backtest_metrics = []
     spread_metrics = []
 
     for i, (train_df, test_df) in enumerate(df_acc_folds):
-        if i < start_fold or (end_fold is not None and i >= end_fold):
-            continue
+        train_max_timeidx = int(train_df["timeidx"].max())
+        test_max_timeidx = int(test_df["timeidx"].max())
         eval_start_date = getattr(test_df, "attrs", {}).get("eval_start_date", None)
-        train_df = train_df.sort_values(by=["symbol", "timeidx"]).reset_index(drop=True)
-        test_df = test_df.sort_values(by=["symbol", "timeidx"]).reset_index(drop=True)
+        if eval_start_date is not None:
+            eval_start_timeidx = int(
+                df.loc[df["Datetime"] >= eval_start_date, "timeidx"].min()
+            )
+        else:
+            eval_start_timeidx = int(test_df["timeidx"].min())
 
-        training, validation, train_dataloader, validation_dataloader = build_dataset(
-            train_df=train_df, test_df=test_df
+        print(
+            f"\n{'=' * 65}\nStarting Fold {i} / {len(df_acc_folds) - 1}\nTrain timeidx <= {train_max_timeidx} | Eval timeidx: {eval_start_timeidx} to {test_max_timeidx}\n{'=' * 65}"
         )
-        model, trainer = model_and_trainer_setup(training=training)
-        trainer.fit(
-            model=model,
-            train_dataloaders=train_dataloader,
-            val_dataloaders=validation_dataloader,
+
+        # Slicing from master_dataset without rebuilding normalizers or copying tensors
+        train_ds = master_dataset.filter(
+            lambda d: d.time_idx_first_prediction <= train_max_timeidx
         )
-        metrics = compute_fold_metrics(
-            model=model,
-            val_dl=validation_dataloader,
-            validation_dataset=validation,
-            test_df=test_df,
+        val_ds = master_dataset.filter(
+            lambda d: (
+                (d.time_idx_first_prediction >= eval_start_timeidx)
+                & (d.time_idx_first_prediction <= test_max_timeidx)
+            )
+        )
+
+        train_dl = train_ds.to_dataloader(
+            train=True,
+            batch_size=256,
+            num_workers=4,
+            persistent_workers=True,
+            shuffle=True,
+        )
+        val_dl = val_ds.to_dataloader(
+            train=False,
+            batch_size=256,
+            num_workers=4,
+            persistent_workers=True,
+            shuffle=False,
+        )
+
+        metrics, backtest_df, spread_summary = run_single_fold(
             fold_id=i,
-            eval_start_date=eval_start_date,
-        )
-        backtest_df, mean_spread, std_spread, win_rate, sharpe = decile_spread(
-            model=model,
-            validation_dataloader=validation_dataloader,
+            train_dl=train_dl,
+            val_dl=val_dl,
+            master_dataset=master_dataset,
             test_df=test_df,
-            fold_id=i,
             eval_start_date=eval_start_date,
+            is_last_fold=(i == len(df_acc_folds) - 1),
         )
+
         if len(backtest_df) > 0:
             spread_metrics.append(backtest_df)
-        backtest_metrics.append(
-            {
-                "Fold_id": i,
-                "Mean_spread": mean_spread,
-                "Std_spread": std_spread,
-                "Win rate %": win_rate,
-                "Sharpe Ratio": sharpe,
-            }
-        )
-
+        backtest_metrics.append(spread_summary)
         results.append(metrics)
+
         pd.DataFrame(results).to_csv(
             "walk_forward_out_of_sample_results.csv", index=False
         )
@@ -474,71 +558,46 @@ def run_walk_forward_pipeline(
             pd.concat(spread_metrics, ignore_index=True).to_csv(
                 "Decile_Spread_Result.csv", index=False
             )
-        trainer.save_checkpoint(os.path.join(checkpoint_dir, f"model_fold_{i}"))
-        print("\n\n\n")
-        print("*" * 50)
-        print(f"Fold:{metrics['fold']}|Mean ic:{metrics['daily_cs_ic']}")
-        print("*" * 50)
-        print("\n\n\n")
+
+        print("\n" + "*" * 50)
+        print(
+            f"Fold: {metrics['fold']} | Mean Daily CS-IC: {metrics['daily_cs_ic']:.4f} | Pooled IC: {metrics['pooled_ic']:.4f}"
+        )
+        print("*" * 50 + "\n")
 
     results_df = pd.DataFrame(results)
 
     print("-" * 50)
-    print("\n\n")
-    print(results_df)
+    print("\n\nWALK-FORWARD VALIDATION SUMMARY:")
     print(
-        "Mean Daily CS-IC:",
+        results_df[
+            [
+                "fold",
+                "daily_cs_ic",
+                "daily_cs_ir",
+                "pct_positive_ic_days",
+                "pooled_ic",
+                "n_test_rows",
+            ]
+        ]
+    )
+    print(
+        "\nMean Daily CS-IC:",
         results_df["daily_cs_ic"].mean(),
-        "Std Daily CS-IC:",
+        "| Std Daily CS-IC:",
         results_df["daily_cs_ic"].std(),
     )
     print(
         "Mean Pooled IC:",
         results_df["pooled_ic"].mean(),
-        "Std Pooled IC:",
+        "| Std Pooled IC:",
         results_df["pooled_ic"].std(),
     )
-    print("\n\n")
-    print("-" * 50)
-    trainer.save_checkpoint(os.path.join(checkpoint_dir, "tft_model.ckpt"))
+    print("\n" + "-" * 50)
 
-    plot_model_output(model=model, validation_dataloader=validation_dataloader)
-    pickle.dump(training, open("training_dataset.pkl", "wb"))
-    print("Model and dataset saved successfully")
+    pickle.dump(master_dataset, open("training_dataset.pkl", "wb"))
+    print("Master dataset saved successfully to training_dataset.pkl")
 
 
 if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="SequenceAlpha TFT Walk-Forward Training Pipeline")
-    parser.add_argument("--start-fold", type=int, default=0, help="Start fold index (default: 0)")
-    parser.add_argument("--end-fold", type=int, default=None, help="End fold index (exclusive)")
-    parser.add_argument("--jump", type=int, default=3, help="Jump between folds in months (default: 3)")
-    parser.add_argument(
-        "--min-train-months",
-        type=int,
-        default=15,
-        help="Min initial train months for 5-year cycle (default: 15, produces 15 folds)",
-    )
-    parser.add_argument(
-        "--lookback-years",
-        type=int,
-        default=5,
-        help="Historical lookback window in years (default: 5)",
-    )
-    parser.add_argument(
-        "--checkpoint-dir",
-        type=str,
-        default=CHECKPOINT_DIR,
-        help=f"Directory to save fold models (default: {CHECKPOINT_DIR})",
-    )
-    args = parser.parse_args()
-
-    run_walk_forward_pipeline(
-        start_fold=args.start_fold,
-        end_fold=args.end_fold,
-        jump=args.jump,
-        min_train_months=args.min_train_months,
-        lookback_years=args.lookback_years,
-        checkpoint_dir=args.checkpoint_dir,
-    )
+    run_walk_forward_pipeline()

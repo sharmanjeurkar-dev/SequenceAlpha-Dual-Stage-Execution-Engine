@@ -58,6 +58,8 @@ export interface FyersOrder {
   strategy_tag: 'COHORT_ENTRY' | 'TARGET_1_EXIT' | 'TRAILING_STOP' | 'EMERGENCY_STOP' | 'TIME_EXPIRY' | 'MANUAL';
   reason?: string;
   status: 'PENDING' | 'FILLED' | 'CANCELLED' | 'REJECTED';
+  pnl?: number | null;
+  pnl_pct?: number | null;
 }
 
 export interface TftQuantileInference {

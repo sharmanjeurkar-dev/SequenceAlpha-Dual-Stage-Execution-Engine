@@ -7,15 +7,17 @@ Executes the Afternoon EOD Continuous Entry (14:50 IST) strategy with:
 - Realistic NSE Delivery statutory transaction costs, 5 bps slippage, and automated daily auditing.
 """
 
-import os
-import sys
 import json
-import pandas as pd
-import numpy as np
-from datetime import datetime, date
-from typing import Dict, List, Tuple, Optional
+import os
+import shutil
+import sys
+from datetime import date, datetime
+from typing import Dict, List, Optional, Set, Tuple
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
+import pandas as pd
+
+BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, BASE_DIR)
 
 from utility.paper_trade.state_manager import PortfolioStateManager
 
@@ -29,16 +31,28 @@ class PaperTradingEngine:
         trades_log_file: str = "paper_trades_log.csv",
         summary_file: str = "paper_trading_daily_summary.csv",
         slippage_perc: float = 0.0005,  # 5 bps execution slippage
+        min_score: float = 0.0,
+        min_upside_skew: float = 1.25,
+        account_name: str = "Account 1",
+        **mgr_kwargs,
     ):
-        self.state_file = state_file
+        self.state_file = state_file if os.path.isabs(state_file) else os.path.join(BASE_DIR, state_file)
         self.initial_capital = initial_capital
-        self.orders_log_file = orders_log_file
-        self.trades_log_file = trades_log_file
-        self.summary_file = summary_file
+        self.orders_log_file = orders_log_file if os.path.isabs(orders_log_file) else os.path.join(BASE_DIR, orders_log_file)
+        self.trades_log_file = trades_log_file if os.path.isabs(trades_log_file) else os.path.join(BASE_DIR, trades_log_file)
+        self.summary_file = summary_file if os.path.isabs(summary_file) else os.path.join(BASE_DIR, summary_file)
         self.slippage_perc = slippage_perc
+        self.min_score = min_score
+        self.min_upside_skew = min_upside_skew
+        self.account_name = account_name
 
-        # Initialize the Champion Strategy state manager
-        self.mgr = PortfolioStateManager(state_file=self.state_file)
+        # Initialize the state manager
+        self.mgr = PortfolioStateManager(
+            state_file=self.state_file,
+            min_score=min_score,
+            min_upside_skew=min_upside_skew,
+            **mgr_kwargs,
+        )
 
         # Ensure order, trade, and daily summary CSV log files exist with headers
         self._init_csv_logs()
@@ -47,7 +61,8 @@ class PaperTradingEngine:
         if not os.path.exists(self.orders_log_file):
             df = pd.DataFrame(columns=[
                 "order_id", "timestamp", "symbol", "action",
-                "shares", "price", "turnover", "commission", "slippage", "reason"
+                "shares", "price", "turnover", "commission", "slippage", "reason",
+                "pnl", "pnl_pct"
             ])
             df.to_csv(self.orders_log_file, index=False)
 
@@ -80,8 +95,18 @@ class PaperTradingEngine:
         stamp = (turnover * 0.00015) if is_buy else 0.0
         return round(stt + brokerage + exch_turnover + sebi_turnover + gst + stamp, 2)
 
-    def log_order(self, action: str, symbol: str, shares: int, price: float, reason: str = "", sim_date: Optional[str] = None):
-        """Logs simulated order execution with slippage and realistic fees."""
+    def log_order(
+        self,
+        action: str,
+        symbol: str,
+        shares: int,
+        price: float,
+        reason: str = "",
+        sim_date: Optional[str] = None,
+        pnl: Optional[float] = None,
+        pnl_pct: Optional[float] = None,
+    ):
+        """Logs simulated order execution with slippage, realistic fees, and realized PnL on exits."""
         slip_mult = (1.0 + self.slippage_perc) if "BUY" in action else (1.0 - self.slippage_perc)
         exec_price = round(price * slip_mult, 2)
         turnover = round(shares * exec_price, 2)
@@ -99,6 +124,8 @@ class PaperTradingEngine:
             "commission": comm,
             "slippage": round(abs(exec_price - price) * shares, 2),
             "reason": reason,
+            "pnl": pnl if pnl is not None else "",
+            "pnl_pct": pnl_pct if pnl_pct is not None else "",
         }])
         order_df.to_csv(self.orders_log_file, mode="a", header=False, index=False)
         return exec_price, comm
@@ -163,6 +190,18 @@ class PaperTradingEngine:
         """
         actions = self.mgr.process_intraday_ticks(current_prices)
         for act in actions:
+            entry_px = act.get("entry_price", act["price"])
+            cost_basis = round(act["shares"] * entry_px, 2)
+            slip_mult = 1.0 - self.slippage_perc
+            exec_px_est = round(act["price"] * slip_mult, 2)
+            exit_val = round(act["shares"] * exec_px_est, 2)
+            entry_comm = self.calculate_statutory_costs(cost_basis, is_buy=True)
+            exit_comm = self.calculate_statutory_costs(exit_val, is_buy=False)
+            total_comm = round(entry_comm + exit_comm, 2)
+            gross_pnl = round(exit_val - cost_basis, 2)
+            net_pnl = round(gross_pnl - total_comm, 2)
+            ret_pct = round((net_pnl / cost_basis) * 100, 2) if cost_basis > 0 else 0.0
+
             exec_px, comm = self.log_order(
                 action=act["action"],
                 symbol=act["symbol"],
@@ -170,11 +209,13 @@ class PaperTradingEngine:
                 price=act["price"],
                 reason=act["reason"],
                 sim_date=sim_date,
+                pnl=net_pnl,
+                pnl_pct=ret_pct,
             )
             self.log_closed_trade(
                 symbol=act["symbol"],
                 entry_date=act.get("entry_date", sim_date or date.today().isoformat()),
-                entry_price=act.get("entry_price", act["price"]),
+                entry_price=entry_px,
                 exit_price=exec_px,
                 shares=act["shares"],
                 reason=act["reason"],
@@ -189,7 +230,7 @@ class PaperTradingEngine:
         current_prices: Dict[str, float] = None,
         volatilities: Dict[str, float] = None,
         upside_skews: Dict[str, float] = None,
-        is_bear_regime: bool = False,
+        is_bear_regime: Optional[bool] = None,
         sim_date: Optional[str] = None,
     ) -> List[dict]:
         """
@@ -221,6 +262,18 @@ class PaperTradingEngine:
             self.mgr.save_state()
 
         for ex in exits:
+            entry_px = ex.get("entry_price", ex["price"])
+            cost_basis = round(ex["shares"] * entry_px, 2)
+            slip_mult = 1.0 - self.slippage_perc
+            exec_px_est = round(ex["price"] * slip_mult, 2)
+            exit_val = round(ex["shares"] * exec_px_est, 2)
+            entry_comm = self.calculate_statutory_costs(cost_basis, is_buy=True)
+            exit_comm = self.calculate_statutory_costs(exit_val, is_buy=False)
+            total_comm = round(entry_comm + exit_comm, 2)
+            gross_pnl = round(exit_val - cost_basis, 2)
+            net_pnl = round(gross_pnl - total_comm, 2)
+            ret_pct = round((net_pnl / cost_basis) * 100, 2) if cost_basis > 0 else 0.0
+
             exec_px, comm = self.log_order(
                 action=ex["action"],
                 symbol=ex["symbol"],
@@ -228,11 +281,13 @@ class PaperTradingEngine:
                 price=ex["price"],
                 reason=ex["reason"],
                 sim_date=sim_date,
+                pnl=net_pnl,
+                pnl_pct=ret_pct,
             )
             self.log_closed_trade(
                 symbol=ex["symbol"],
                 entry_date=ex.get("entry_date", sim_date or date.today().isoformat()),
-                entry_price=ex.get("entry_price", ex["price"]),
+                entry_price=entry_px,
                 exit_price=exec_px,
                 shares=ex["shares"],
                 reason=ex["reason"],
@@ -305,8 +360,174 @@ class PaperTradingEngine:
         return summary_row
 
 
-# Backward-compatible alias
-DualPaperTradingEngine = PaperTradingEngine
+class DualPaperTradingEngine:
+    """
+    Dual-Account Live Paper Trading Engine for SequenceAlpha.
+    Manages two independent trading accounts side-by-side:
+    - Account 1 (5Y Champion Model):
+        * Raw return predictions
+        * Option A Macro Gate (NIFTY 50 + NASDAQ 100 200D Trend)
+        * Conviction Gate: p50 > 0.0
+        * Skew Filter: p90 / |p10| >= 1.25
+    - Account 2 (10Y National Champion Model):
+        * Calibrated cross-sectional rank predictions [-1, 1]
+        * Option A Macro Gate (NIFTY 50 + NASDAQ 100 200D Trend)
+        * High-Conviction Decile Hurdle: p50 >= 0.035
+        * Skew Filter: min_upside_skew = 0.0 (unrestricted)
+    """
+
+    def __init__(
+        self,
+        account_1_state_file: str = "portfolio_state_account_1_5y.json",
+        account_1_orders_file: str = "paper_orders_log_account_1_5y.csv",
+        account_1_trades_file: str = "paper_trades_log_account_1_5y.csv",
+        account_1_summary_file: str = "paper_trading_daily_summary_account_1_5y.csv",
+        account_2_state_file: str = "portfolio_state_account_2_10y.json",
+        account_2_orders_file: str = "paper_orders_log_account_2_10y.csv",
+        account_2_trades_file: str = "paper_trades_log_account_2_10y.csv",
+        account_2_summary_file: str = "paper_trading_daily_summary_account_2_10y.csv",
+        dual_summary_file: str = "paper_trading_dual_daily_summary.csv",
+        initial_capital: float = 1_000_000.0,
+        slippage_perc: float = 0.0005,
+    ):
+        self.account_1 = PaperTradingEngine(
+            state_file=account_1_state_file,
+            initial_capital=initial_capital,
+            orders_log_file=account_1_orders_file,
+            trades_log_file=account_1_trades_file,
+            summary_file=account_1_summary_file,
+            slippage_perc=slippage_perc,
+            min_score=0.0,
+            min_upside_skew=1.25,
+            account_name="Account 1 (5Y Champion)",
+        )
+        self.account_2 = PaperTradingEngine(
+            state_file=account_2_state_file,
+            initial_capital=initial_capital,
+            orders_log_file=account_2_orders_file,
+            trades_log_file=account_2_trades_file,
+            summary_file=account_2_summary_file,
+            slippage_perc=slippage_perc,
+            min_score=0.035,
+            min_upside_skew=0.0,
+            account_name="Account 2 (10Y National Champion)",
+        )
+        self.dual_summary_file = dual_summary_file if os.path.isabs(dual_summary_file) else os.path.join(BASE_DIR, dual_summary_file)
+        self._init_dual_summary_log()
+
+    def _init_dual_summary_log(self):
+        if not os.path.exists(self.dual_summary_file):
+            df = pd.DataFrame(columns=[
+                "date",
+                "acc1_pv", "acc1_cash", "acc1_day_pnl", "acc1_cum_ret", "acc1_slots", "acc1_win_rate",
+                "acc2_pv", "acc2_cash", "acc2_day_pnl", "acc2_cum_ret", "acc2_slots", "acc2_win_rate",
+                "alpha_spread_pct", "macro_regime"
+            ])
+            df.to_csv(self.dual_summary_file, index=False)
+
+    def get_active_symbols(self) -> Set[str]:
+        """Returns union of all active slot symbols across both accounts."""
+        syms_1 = {
+            s.get("symbol")
+            for s in self.account_1.mgr.state.get("slots", [])
+            if isinstance(s, dict) and s.get("symbol")
+        }
+        syms_2 = {
+            s.get("symbol")
+            for s in self.account_2.mgr.state.get("slots", [])
+            if isinstance(s, dict) and s.get("symbol")
+        }
+        return syms_1 | syms_2
+
+    def process_intraday_market_ticks(
+        self,
+        current_prices: Dict[str, float],
+        sim_date: Optional[str] = None,
+    ) -> Dict[str, List[dict]]:
+        """Evaluates intraday ticks independently on both accounts."""
+        actions_1 = self.account_1.process_intraday_market_ticks(current_prices, sim_date=sim_date)
+        actions_2 = self.account_2.process_intraday_market_ticks(current_prices, sim_date=sim_date)
+
+        # Mirror Account 1 state to legacy portfolio_state.json for backwards compatibility
+        try:
+            shutil.copy(self.account_1.state_file, "portfolio_state.json")
+        except Exception:
+            pass
+
+        return {"account_1": actions_1, "account_2": actions_2}
+
+    def execute_afternoon_rebalance(
+        self,
+        candidates_5y: List[Tuple],
+        candidates_10y: List[Tuple],
+        current_prices: Dict[str, float],
+        volatilities: Optional[Dict[str, float]] = None,
+        upside_skews_5y: Optional[Dict[str, float]] = None,
+        is_bear_regime: Optional[bool] = None,
+        sim_date: Optional[str] = None,
+    ) -> Dict[str, List[dict]]:
+        """Executes 14:50 IST continuous rebalance on both accounts independently."""
+        buys_1 = self.account_1.execute_afternoon_rebalance(
+            candidates=candidates_5y,
+            current_prices=current_prices,
+            volatilities=volatilities,
+            upside_skews=upside_skews_5y,
+            is_bear_regime=is_bear_regime,
+            sim_date=sim_date,
+        )
+        buys_2 = self.account_2.execute_afternoon_rebalance(
+            candidates=candidates_10y,
+            current_prices=current_prices,
+            volatilities=volatilities,
+            upside_skews=None,  # Account 2 does not use skew filter
+            is_bear_regime=is_bear_regime,
+            sim_date=sim_date,
+        )
+
+        try:
+            shutil.copy(self.account_1.state_file, "portfolio_state.json")
+        except Exception:
+            pass
+
+        return {"account_1": buys_1, "account_2": buys_2}
+
+    def audit_daily_summary(
+        self,
+        current_prices: Dict[str, float],
+        sim_date: Optional[str] = None,
+    ) -> Dict[str, dict]:
+        """Audits both accounts and persists daily comparison metric ledger."""
+        sum_1 = self.account_1.audit_daily_summary(current_prices, sim_date=sim_date)
+        sum_2 = self.account_2.audit_daily_summary(current_prices, sim_date=sim_date)
+
+        try:
+            shutil.copy(self.account_1.summary_file, "paper_trading_daily_summary.csv")
+            shutil.copy(self.account_1.state_file, "portfolio_state.json")
+        except Exception:
+            pass
+
+        d_str = sim_date or date.today().isoformat()
+        spread = sum_2.get("cum_return_pct", 0.0) - sum_1.get("cum_return_pct", 0.0)
+        macro_str = self.account_1.mgr.state.get("macro_regime", {}).get("regime_status", "NORMAL")
+        row = [{
+            "date": d_str,
+            "acc1_pv": sum_1.get("portfolio_value", 0.0),
+            "acc1_cash": sum_1.get("cash_balance", 0.0),
+            "acc1_day_pnl": sum_1.get("pnl_day", 0.0),
+            "acc1_cum_ret": sum_1.get("cum_return_pct", 0.0),
+            "acc1_slots": sum_1.get("active_slots", 0),
+            "acc1_win_rate": sum_1.get("win_rate_pct", 0.0),
+            "acc2_pv": sum_2.get("portfolio_value", 0.0),
+            "acc2_cash": sum_2.get("cash_balance", 0.0),
+            "acc2_day_pnl": sum_2.get("pnl_day", 0.0),
+            "acc2_cum_ret": sum_2.get("cum_return_pct", 0.0),
+            "acc2_slots": sum_2.get("active_slots", 0),
+            "acc2_win_rate": sum_2.get("win_rate_pct", 0.0),
+            "alpha_spread_pct": round(spread, 2),
+            "macro_regime": macro_str,
+        }]
+        pd.DataFrame(row).to_csv(self.dual_summary_file, mode="a", header=False, index=False)
+        return {"account_1": sum_1, "account_2": sum_2}
 
 
 if __name__ == "__main__":

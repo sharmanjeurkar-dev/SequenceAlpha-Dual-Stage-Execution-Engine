@@ -46,7 +46,7 @@ export const KpiSummaryStrip: React.FC<KpiSummaryStripProps> = ({
   const realisedPct = (realisedPnl / 1000000) * 100;
 
   return (
-    <section className="bg-[#0b0e14] border-b border-[#212936] p-2.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2 font-mono text-xs select-none">
+    <section className="bg-[#0b0e14] border-b border-[#212936] p-2.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 font-mono text-xs select-none">
       {/* 1. Paper Portfolio AUM */}
       <div className="bg-[#0a0d13] border border-[#1e2633] p-2 border-l-2 border-l-[#ff9900] shadow-inner">
         <div className="text-[#7d8590] text-[10px] uppercase font-semibold">
@@ -196,21 +196,6 @@ export const KpiSummaryStrip: React.FC<KpiSummaryStripProps> = ({
           <span className={todayRealisedPnl >= 0 ? 'text-[#00ff66] font-bold' : 'text-[#ff3344] font-bold'}>
             {formatSignedInr(todayRealisedPnl)}
           </span>
-        </div>
-      </div>
-
-      {/* 7. Champion OOS Backtest */}
-      <div className="bg-[#0a0d13] border border-[#1e2633] p-2 border-l-2 border-l-[#00e5ff] shadow-inner">
-        <div className="text-[#7d8590] text-[10px] uppercase font-semibold">
-          Champion Backtest (3.7Y OOS)
-        </div>
-        <div className="flex items-baseline gap-1.5 mt-0.5">
-          <span className="text-sm xl:text-base font-extrabold text-[#00e5ff]">₹41,16,835</span>
-          <span className="text-[11px] text-[#00ff66] font-bold">+311.7%</span>
-        </div>
-        <div className="text-[10px] text-[#7d8590] mt-0.5">
-          CAGR: <span className="text-[#00ff66] font-bold">46.79%</span> | Sharpe:{' '}
-          <span className="text-white font-bold">1.70</span>
         </div>
       </div>
     </section>

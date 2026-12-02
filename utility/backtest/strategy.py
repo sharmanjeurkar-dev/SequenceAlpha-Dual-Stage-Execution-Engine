@@ -268,6 +268,13 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("never_renew_losers", True),      # Enforce liquidation at Day 5 for losing cohorts
         ("enforce_strict_horizon", True),  # Enforce strict 5-day lifecycle (fixes horizon mismatch & eliminates passive runners)
         ("enable_realistic_gap_fill", True), # Model realistic gap-down slippage on stop-loss execution
+        ("p10_floor", None),               # Dynamic entry: Minimum p10 worst-case threshold
+        ("max_uncertainty_spread", None),  # Dynamic entry: Maximum (p90 - p10) forecast width
+        ("require_trend_filter", False),   # Dynamic entry: 2-Factor gate (Close > 20D SMA)
+        ("filter_news_breakout", False),   # Dynamic entry: Reject stocks experiencing abnormal news breakout on entry bar
+        ("news_breakout_return_thresh", 0.05), # 5.0% single-day price move
+        ("news_breakout_gap_thresh", 0.035),   # 3.5% opening gap
+        ("news_breakout_vol_mult", 2.0),       # 2.0x 20D average volume surge
         ("verbose", False),
     )
 
@@ -471,13 +478,47 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
                     and not math.isnan(close_px)
                     and close_px > 0
                 ):
-                    if self.p.min_upside_skew > 0.0 and hasattr(d, "p90") and hasattr(d, "p10"):
+                    if self.p.min_upside_skew is not None and self.p.min_upside_skew > 0.0 and hasattr(d, "p90") and hasattr(d, "p10"):
                         p90_val = d.p90[0]
                         p10_val = d.p10[0]
                         if not math.isnan(p90_val) and not math.isnan(p10_val):
                             skew_ratio = p90_val / max(abs(p10_val), 1e-6)
                             if skew_ratio < self.p.min_upside_skew:
                                 continue
+
+                    if self.p.p10_floor is not None and hasattr(d, "p10"):
+                        p10_val = d.p10[0]
+                        if not math.isnan(p10_val) and p10_val < self.p.p10_floor:
+                            continue
+
+                    if self.p.max_uncertainty_spread is not None and hasattr(d, "p90") and hasattr(d, "p10"):
+                        p90_val = d.p90[0]
+                        p10_val = d.p10[0]
+                        if not math.isnan(p90_val) and not math.isnan(p10_val):
+                            if (p90_val - p10_val) > self.p.max_uncertainty_spread:
+                                continue
+
+                    if self.p.require_trend_filter:
+                        hist_len = min(len(d.close), 20)
+                        if hist_len >= 10:
+                            sma20 = float(np.mean(d.close.get(size=hist_len)))
+                            if close_px < sma20:
+                                continue
+
+                    if self.p.filter_news_breakout:
+                        if len(d.close) >= 2:
+                            prev_px = d.close[-1]
+                            if prev_px > 0:
+                                ret_1d = (close_px - prev_px) / prev_px
+                                gap_1d = abs(d.open[0] - prev_px) / prev_px
+                                vol_surge = True
+                                if len(d.volume) >= 21:
+                                    past_vols = d.volume.get(size=21)[:-1]
+                                    mean_v = float(np.mean(past_vols)) if len(past_vols) > 0 else 0.0
+                                    if mean_v > 0 and (d.volume[0] / mean_v) < self.p.news_breakout_vol_mult:
+                                        vol_surge = False
+                                if (abs(ret_1d) >= self.p.news_breakout_return_thresh and vol_surge) or gap_1d >= self.p.news_breakout_gap_thresh:
+                                    continue
 
                     if self.p.use_sharpe_ranking:
                         vol = compute_feed_volatility(d)
