@@ -1,4 +1,5 @@
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -127,6 +128,7 @@ def intraday_data(
                     )
                     if not success:
                         failed_symbols.append(s)
+                    time.sleep(0.5)
             else:
                 success = bootstarp_symbol_history(
                     s,
@@ -138,6 +140,7 @@ def intraday_data(
                 )
                 if not success:
                     failed_symbols.append(s)
+                time.sleep(1.0)
 
         if failed_symbols:
             print("Failed symbols:", failed_symbols)
