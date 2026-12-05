@@ -9,7 +9,7 @@ and historical backtesting) with strict per-day resets and zero lookahead bias:
 
 import os
 import sys
-from datetime import time
+
 import numpy as np
 import pandas as pd
 
@@ -20,11 +20,11 @@ for _p in (_THIS_DIR, _ROOT_DIR):
         sys.path.insert(0, _p)
 
 from premarket_intraday_features import (
-    load_data,
-    _slice_to_time_limit,
     _log_returns,
-    _volatility,
+    _slice_to_time_limit,
     _slot_volume,
+    _volatility,
+    load_data,
 )
 
 # NSE cash market: 09:15 to 15:30 = 375 minutes = 75 five-minute bars per day
@@ -46,7 +46,9 @@ def compute_intraday_vwap(df: pd.DataFrame) -> pd.DataFrame:
     cum_vol = out["Volume"].groupby(dates).cumsum()
 
     out["vwap"] = np.where(cum_vol > 0, cum_tp_vol / cum_vol, out["Close"])
-    out["vwap_dev"] = np.where(out["vwap"] > 0, (out["Close"] - out["vwap"]) / out["vwap"], 0.0)
+    out["vwap_dev"] = np.where(
+        out["vwap"] > 0, (out["Close"] - out["vwap"]) / out["vwap"], 0.0
+    )
     return out
 
 
@@ -67,9 +69,8 @@ def compute_vol_surge_ratio(df: pd.DataFrame, lookback_days: int = 20) -> pd.Dat
         out["time"] = out.index.time
 
     out["cum_vol"] = out.groupby(out.index.date)["Volume"].cumsum()
-    cum_slot_mean = (
-        out.groupby("time")["cum_vol"]
-        .transform(lambda s: s.shift(1).rolling(window=lookback_days, min_periods=1).mean())
+    cum_slot_mean = out.groupby("time")["cum_vol"].transform(
+        lambda s: s.shift(1).rolling(window=lookback_days, min_periods=1).mean()
     )
     out["cum_vol_surge_ratio"] = np.where(
         cum_slot_mean > 0,
@@ -103,19 +104,17 @@ def compute_blended_5m_drift(
     out["tft_drift_5m"] = np.log1p(p50_arr) / (horizon_days * BARS_PER_DAY)
 
     # 2. Live intraday momentum (EWMA of today's 5-min log returns, resetting each day)
-    out["live_momentum_5m"] = (
-        out.groupby(out.index.date)["log_returns"]
-        .transform(lambda s: s.ewm(span=ewm_span, min_periods=1).mean())
+    out["live_momentum_5m"] = out.groupby(out.index.date)["log_returns"].transform(
+        lambda s: s.ewm(span=ewm_span, min_periods=1).mean()
     )
 
     # 3. Ramp live weight smoothly across the first `ewm_span` bars of the day
     bar_num = out.groupby(out.index.date).cumcount()  # 0 at 09:15, 1 at 09:20, ...
     effective_w = live_weight * np.minimum(bar_num / float(max(ewm_span, 1)), 1.0)
 
-    out["blended_drift_5m"] = (
-        (1.0 - effective_w) * out["tft_drift_5m"]
-        + effective_w * out["live_momentum_5m"]
-    )
+    out["blended_drift_5m"] = (1.0 - effective_w) * out[
+        "tft_drift_5m"
+    ] + effective_w * out["live_momentum_5m"]
     return out
 
 

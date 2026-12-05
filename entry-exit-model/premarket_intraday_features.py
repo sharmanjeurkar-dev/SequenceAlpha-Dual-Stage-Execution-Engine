@@ -27,7 +27,7 @@ def load_data(symbol: str) -> pd.DataFrame | None:
 def _slice_to_time_limit(df: pd.DataFrame) -> pd.DataFrame:
     final_df = df.copy()
     final_df["time"] = final_df.index.time
-    market_hours = final_df["time"].between(time(9, 15), time(11, 30))
+    market_hours = final_df["time"].between(time(9, 15), time(10, 45))
     final_df = final_df[market_hours]
     return final_df
 
