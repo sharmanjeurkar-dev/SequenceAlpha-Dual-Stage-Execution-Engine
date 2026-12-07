@@ -6,11 +6,13 @@ import pandas as pd
 
 from Data.broker_data import download_symbols
 from Data.broker_data.Fyersbrocker import FyersBrocker
+from Data.historical_data.paths import (
+    HISTORICAL_DATA_PATH,
+    HISTORICAL_INTRADAY_DATA_PATH,
+)
 from Data.liquidity_screener import stocks_screener
 
 broker = FyersBrocker()
-HISTORICAL_DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "daily")
-HISTORICAL_INTRADAY_DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "intraday")
 
 
 def _safe_filename(symbol: str) -> str:

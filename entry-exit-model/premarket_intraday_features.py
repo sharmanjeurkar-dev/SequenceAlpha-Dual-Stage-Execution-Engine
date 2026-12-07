@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from Data.historical_data.historical_data_scraper import HISTORICAL_INTRADAY_DATA_PATH
+from Data.historical_data.paths import HISTORICAL_INTRADAY_DATA_PATH
 
 
 def load_data(symbol: str) -> pd.DataFrame | None:
