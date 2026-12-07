@@ -80,7 +80,7 @@ def simulate_wait_price(
 
         for s in range(m):
             z = np.random.normal()
-            r = (mu_t - 0.5 * sigma_t**2) + sigma_t * z
+            r = mu_t + sigma_t * z
             price = price * np.exp(r)
             min_price = min(price, min_price)
         f[i] = min_price
