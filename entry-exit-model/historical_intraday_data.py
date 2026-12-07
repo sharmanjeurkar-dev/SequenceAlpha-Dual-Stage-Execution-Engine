@@ -128,7 +128,7 @@ def intraday_data(
                     )
                     if not success:
                         failed_symbols.append(s)
-                    time.sleep(0.5)
+                    time.sleep(3.0)
             else:
                 success = bootstarp_symbol_history(
                     s,
@@ -140,7 +140,7 @@ def intraday_data(
                 )
                 if not success:
                     failed_symbols.append(s)
-                time.sleep(1.0)
+                time.sleep(3.0)
 
         if failed_symbols:
             print("Failed symbols:", failed_symbols)
