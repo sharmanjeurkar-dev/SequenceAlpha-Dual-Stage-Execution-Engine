@@ -112,7 +112,9 @@ def intraday_data(
                 s, historical_data_path=historical_data_path
             )
             if last_date is not None:
-                if last_date.date() == end_date.date():
+                last_dt = pd.Timestamp(last_date).to_pydatetime().replace(tzinfo=None)
+                end_dt = end_date.replace(tzinfo=None)
+                if (end_dt - last_dt).total_seconds() / 60.0 < 5:
                     print(f"{s} already up to date")
                     continue
                 else:
