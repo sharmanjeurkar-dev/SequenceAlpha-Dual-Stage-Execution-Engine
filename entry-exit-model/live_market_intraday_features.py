@@ -100,6 +100,8 @@ def compute_blended_5m_drift(
         out = _log_returns(out)
 
     # 1. Static daily TFT p50 scaled to a single 5-minute bar
+    if isinstance(tft_p50, pd.Series):
+        tft_p50 = tft_p50.reindex(out.index).fillna(0.0)
     p50_arr = np.clip(np.asarray(tft_p50, dtype=float), -0.95, 5.0)
     out["tft_drift_5m"] = np.log1p(p50_arr) / (horizon_days * BARS_PER_DAY)
 
