@@ -1,8 +1,14 @@
+from datetime import time
+
 import numpy as np
 import pandas as pd
 
 
-def day_slice_index_df(feat_df: pd.DataFrame, date: str) -> pd.DataFrame | None:
+def day_slice_index_df(
+    feat_df: pd.DataFrame,
+    date: str,
+    end_time: time = time(10, 15),
+) -> pd.DataFrame | None:
     """
     slice the df for p[articular date and index them for the available timing s for montecarlo + minmax entry point
     """
@@ -10,15 +16,19 @@ def day_slice_index_df(feat_df: pd.DataFrame, date: str) -> pd.DataFrame | None:
     out = feat_df[feat_df.index.date == target_date].copy()
     if out.empty:
         return None
+    if end_time is not None:
+        out = out[out.index.time <= end_time]
+        if out.empty:
+            return None
     out["t"] = range(len(out))
     return out
 
 
 def simulate_trade_entry(
     day_df: pd.DataFrame,
-    N=2000,
+    N=10000,
     ALPHA=0.10,  # 10% upside price path selection
-    W=0.5,  # Weights for selection of paths amongst montecarlo and cvar
+    W=0.50,  # Weights for selection of paths amongst montecarlo and cvar
 ) -> tuple[str, float, float]:
     T = len(day_df)
     K = max(1, int(ALPHA * N))  # Number of paths
