@@ -12,6 +12,7 @@ import sys
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT_DIR = os.path.abspath(os.path.join(_THIS_DIR, ".."))
@@ -143,6 +144,18 @@ def build_live_intraday_features(
         ewm_span=ewm_span,
     )
     return out
+
+
+def _prediction_daily_drift(p_50: NDArray[np.float64]):
+    p_50_n = np.clip(p_50, -0.95, 5.0)
+    return np.log1p(p_50_n) / 5
+
+
+def _predicted_implied_daily_volatility(
+    p_10: NDArray[np.float64],
+    p_90: NDArray[np.float64],
+):
+    return (np.log1p(p_90) - np.log1p(p_10)) / (2 * 1.2816 * np.sqrt(5.0))
 
 
 if __name__ == "__main__":
