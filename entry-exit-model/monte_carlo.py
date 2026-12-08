@@ -1,7 +1,12 @@
-from datetime import time
+from datetime import date, time, timedelta
 
 import numpy as np
 import pandas as pd
+from live_market_intraday_features import (
+    _predicted_implied_daily_volatility,
+    _prediction_daily_drift,
+)
+from numpy.typing import NDArray
 
 
 def day_slice_index_df(
@@ -80,6 +85,56 @@ def simulate_trade_entry(
                 continue
 
 
+def simulate_trade_exit(
+    df: pd.DataFrame,
+    entry_date: date,
+    max_holding: timedelta = timedelta(days=7),
+    N=10000,
+    ALPHA=0.25,  # 25% downside tail selection (individual best)
+    W=0.10,  # Minimax weight for exit continuation value (individual best)
+) -> tuple[str, float, float]:
+
+    end_date = entry_date + max_holding
+    trade_df = df.loc[str(entry_date) : str(end_date)]
+    T = len(trade_df)
+
+    K = max(1, int(ALPHA * N))  # Number of paths
+    SIGNAL = "EXIT_NOW"
+
+    p_50 = trade_df["p_50"].to_numpy(dtype="float64")
+    p_10 = trade_df["p_10"].to_numpy(dtype="float64")
+    p_90 = trade_df["p_90"].to_numpy(dtype="float64")
+
+    Close = trade_df["Close"].to_numpy()
+
+    DAY_OPEN = trade_df["Open"].iloc[0]
+
+    for d in range(1, T):
+        m = (T - 1) - d
+        P_t = Close[d]
+        slippage: float = 0.0005
+
+        if m == 0:
+            P_exit = P_t * (1.0 - slippage)
+            is_bps = ((P_exit - DAY_OPEN) / DAY_OPEN) * 10000.0
+            return f"{SIGNAL}: Day-5 deadline", P_exit, d
+        else:
+            p_50_param = p_50[d]
+            p_90_param = p_90[d]
+            p_10_param = p_10[d]
+            mu_d = _prediction_daily_drift(p_50_param)
+            sigma_d = _predicted_implied_daily_volatility(p_10_param, p_90_param)
+
+            f_mean, P_wait, cwar = simulate_exit_price(
+                N=N, P_t=P_t, m=m, W=W, K=K, mu_t=mu_d, sigma_t=sigma_d
+            )
+
+            if P_t >= P_wait:
+                P_exit = P_t * (1.0 - slippage)
+                is_bps = ((P_exit - DAY_OPEN) / DAY_OPEN) * 10000.0
+                return f"{SIGNAL}: Early Profit booking", P_exit, d
+
+
 def simulate_wait_price(
     N: int, P_t: float, m: int, W: float, K: int, mu_t: float, sigma_t: float
 ) -> tuple[float, float, float]:
@@ -101,6 +156,35 @@ def simulate_wait_price(
     P_wait = (
         (1 - W) * f_mean + W * cwar
     )  # Mean of ((mean Prices of all paths in monetecarlo) and (mean of prices with best possible chance of downside paths))
+    return f_mean, P_wait, cwar
+
+
+def simulate_exit_price(
+    N: int,
+    P_t: float,
+    m: int,
+    W: float,
+    K: int,
+    mu_t: NDArray[np.float64],
+    sigma_t: NDArray[np.float64],
+) -> tuple[float, float, float]:
+    f = np.empty(N)
+    for i in range(N):
+        price = P_t
+        min_price = np.inf
+
+        for s in range(m):
+            z = np.random.normal()
+            r = mu_t + sigma_t * z
+            price = price * np.exp(r)
+        f[i] = price
+
+    f_mean = f.mean()
+    cwar = np.sort(f)[:K].mean()  # Minimax Worst-Case Tail
+
+    P_wait = (
+        (1 - W) * f_mean + W * cwar
+    )  # Mean of ((mean Prices of all paths in monetecarlo) and (mean of prices with best possible chance of upside paths))
     return f_mean, P_wait, cwar
 
 
