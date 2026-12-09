@@ -13,7 +13,6 @@ Strictly read-only with respect to `entry-exit-model/`:
 
 import os
 import sys
-from concurrent.futures import ProcessPoolExecutor
 from datetime import timedelta
 import numpy as np
 import pandas as pd
@@ -24,8 +23,12 @@ for _p in (BASE_DIR, ENTRY_EXIT_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from Data.historical_data.historical_data_scraper import HISTORICAL_DATA_PATH, _safe_filename
+from Data.historical_data.paths import HISTORICAL_DATA_PATH
 from monte_carlo import simulate_trade_exit
+
+
+def _safe_filename(symbol: str) -> str:
+    return symbol.replace(":", "_") + ".parquet"
 
 CACHE_5Y = os.path.join(BASE_DIR, "Data", "cache", "tft_oos_predictions_production_champion.parquet")
 
@@ -54,7 +57,7 @@ def build_symbol_daily_dfs(symbols: list[str], cache_path: str) -> dict[str, pd.
 
 
 def _eval_exit_config(args):
-    alpha, w, max_cal_days, n_paths, sym_dfs, trades_records, eq_dates, eq_vals, seed = args
+    alpha, w, max_cal_days, n_paths, sym_dfs, sym_close_aligned, trades_records, eq_dates_arr, eq_vals, seed = args
     np.random.seed(seed)
     max_hold = timedelta(days=max_cal_days)
 
@@ -84,10 +87,12 @@ def _eval_exit_config(args):
 
     mc_pnls, mc_rets, hold_days_list = [], [], []
     early_count = 0
-    deltas_by_date: dict[pd.Timestamp, float] = {}
+    n_eq = len(eq_dates_arr)
+    delta_cum = np.zeros(n_eq, dtype=float)
 
     for tr in trades_records:
-        key = (tr["symbol"], tr["entry_date"])
+        sym = tr["symbol"]
+        key = (sym, tr["entry_date"])
         if key not in exit_cache:
             continue
         sig, p_exit, d_idx, exit_dt = exit_cache[key]
@@ -105,9 +110,27 @@ def _eval_exit_config(args):
         mc_pnls.append(mc_pnl)
         mc_rets.append((mc_pnl / cost_basis) * 100.0 if cost_basis > 0 else 0.0)
 
-        # Shift PnL delta onto the trade's original exit_date for clean equity curve attribution
+        # Reconstruct exact daily exposure: remove baseline open MTM after mc_exit_dt,
+        # and apply MC open MTM only while the MC position is actually held.
+        entry_dt = pd.to_datetime(tr["entry_date"]).normalize()
         orig_exit_dt = pd.to_datetime(tr["exit_date"]).normalize()
-        deltas_by_date[orig_exit_dt] = deltas_by_date.get(orig_exit_dt, 0.0) + (mc_pnl - orig_pnl)
+        idx_entry = int(np.searchsorted(eq_dates_arr, np.datetime64(entry_dt), side="left"))
+        idx_orig = int(np.searchsorted(eq_dates_arr, np.datetime64(orig_exit_dt), side="left"))
+        idx_mc = int(np.searchsorted(eq_dates_arr, np.datetime64(exit_dt), side="left"))
+
+        closes = sym_close_aligned[sym]
+        if idx_mc < idx_orig:
+            # MC exited earlier: on [idx_mc, idx_orig), replace baseline open MTM with locked-in mc_pnl
+            mtm = shares * (closes[idx_mc:idx_orig] - entry_price) - 0.5 * comm
+            delta_cum[idx_mc:idx_orig] += mc_pnl - mtm
+        elif idx_mc > idx_orig:
+            # MC held longer: on [idx_orig, idx_mc), replace baseline realized orig_pnl with live MC MTM
+            mtm = shares * (closes[idx_orig:idx_mc] - entry_price) - 0.5 * comm
+            delta_cum[idx_orig:idx_mc] += mtm - orig_pnl
+
+        tail_start = max(idx_orig, idx_mc)
+        if tail_start < n_eq:
+            delta_cum[tail_start:] += mc_pnl - orig_pnl
 
     a = np.array(mc_pnls, dtype=float)
     r = np.array(mc_rets, dtype=float)
@@ -116,9 +139,8 @@ def _eval_exit_config(args):
     cum = np.cumsum(a)
     trade_dd = float(np.max(np.maximum.accumulate(np.insert(cum, 0, 0.0))[1:] - cum))
 
-    # Reconstruct full 3.5Y portfolio equity curve
-    delta_series = pd.Series(eq_dates).map(deltas_by_date).fillna(0.0).cumsum().to_numpy()
-    eq_mc = eq_vals + delta_series
+    # Reconstruct full 3.5Y portfolio equity curve with exact daily exposure
+    eq_mc = eq_vals + delta_cum
     sv, ev = float(eq_mc[0]), float(eq_mc[-1])
     tot_ret = ((ev / sv) - 1.0) * 100.0
     cagr = ((ev / sv) ** (252.0 / len(eq_mc)) - 1.0) * 100.0 if ev > 0 else -100.0
@@ -156,11 +178,16 @@ if __name__ == "__main__":
 
     trades_df = pd.read_csv(os.path.join(BASE_DIR, "trades_acc1_baseline.csv"))
     eq_df = pd.read_csv(os.path.join(BASE_DIR, "equity_acc1_baseline.csv"))
-    eq_dates = pd.to_datetime(eq_df["Date"]).dt.normalize().tolist()
+    eq_idx = pd.DatetimeIndex(pd.to_datetime(eq_df["Date"]).dt.normalize())
+    eq_dates_arr = eq_idx.to_numpy(dtype="datetime64[ns]")
     eq_vals = eq_df["Portfolio"].to_numpy(dtype=float)
 
     symbols = trades_df["symbol"].dropna().unique().tolist()
     sym_dfs = build_symbol_daily_dfs(symbols, CACHE_5Y)
+    sym_close_aligned = {
+        sym: df["Close"].reindex(eq_idx).ffill().bfill().to_numpy(dtype=float)
+        for sym, df in sym_dfs.items()
+    }
     matched_df = trades_df[trades_df["symbol"].isin(sym_dfs)].copy()
     trades_records = matched_df.to_dict("records")
     print(f"Loaded {len(sym_dfs)} symbols | Matched trades: {len(trades_records)} / {len(trades_df)}")
@@ -183,7 +210,7 @@ if __name__ == "__main__":
         f"Sharpe: {b_sharpe:.2f} | Max DD: {b_mdd:.2f}% | PF: {b_pf:.3f}"
     )
 
-    # Focused hyperparameter sweep (fast with N=600 in parallel)
+    # Focused hyperparameter sweep on main thread
     alphas = [0.05, 0.10, 0.25]
     weights = [0.0, 0.10, 0.25, 0.50, 0.75]
     max_days_list = [5, 7]  # 5 calendar days (default) vs 7 calendar days (~5 trading days)
@@ -192,11 +219,14 @@ if __name__ == "__main__":
     for alpha in alphas:
         for w in weights:
             for md in max_days_list:
-                tasks.append((alpha, w, md, 600, sym_dfs, trades_records, eq_dates, eq_vals, 42))
+                tasks.append((alpha, w, md, 600, sym_dfs, sym_close_aligned, trades_records, eq_dates_arr, eq_vals, 42))
 
-    print(f"Launching {len(tasks)} exit configs across 8 cores...")
-    with ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
-        results = list(ex.map(_eval_exit_config, tasks))
+    print(f"Running {len(tasks)} exit configs sequentially on main thread...")
+    results = []
+    for idx, task in enumerate(tasks, 1):
+        results.append(_eval_exit_config(task))
+        if idx % 5 == 0 or idx == len(tasks):
+            print(f"  Completed {idx}/{len(tasks)} configs...")
 
     res_df = pd.DataFrame(results).sort_values("End_Cap", ascending=False).reset_index(drop=True)
     res_df.to_csv(os.path.join(BASE_DIR, "mc_exit_sweep_account_1.csv"), index=False)
