@@ -28,9 +28,11 @@ import numpy as np
 import pandas as pd
 import requests
 
+from Data.historical_data.paths import HISTORICAL_DATA_PATH
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-NIFTY_PARQUET = os.path.join(BASE_DIR, "Data", "historical_data", "data", "NSE_NIFTY50-INDEX.parquet")
-NASDAQ_PARQUET = os.path.join(BASE_DIR, "Data", "historical_data", "data", "NASDAQ_NDX-INDEX.parquet")
+NIFTY_PARQUET = os.path.join(HISTORICAL_DATA_PATH, "NSE_NIFTY50-INDEX.parquet")
+NASDAQ_PARQUET = os.path.join(HISTORICAL_DATA_PATH, "NASDAQ_NDX-INDEX.parquet")
 
 
 def fetch_live_index_quote(ticker: str) -> Optional[float]:
