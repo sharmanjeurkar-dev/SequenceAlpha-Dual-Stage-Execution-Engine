@@ -21,6 +21,7 @@ Combined Regime Logic:
 """
 
 import os
+import sys
 import time
 from datetime import datetime, date
 from typing import Dict, Any, Optional
@@ -28,9 +29,12 @@ import numpy as np
 import pandas as pd
 import requests
 
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 from Data.historical_data.paths import HISTORICAL_DATA_PATH
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 NIFTY_PARQUET = os.path.join(HISTORICAL_DATA_PATH, "NSE_NIFTY50-INDEX.parquet")
 NASDAQ_PARQUET = os.path.join(HISTORICAL_DATA_PATH, "NASDAQ_NDX-INDEX.parquet")
 
