@@ -2,8 +2,28 @@ import os
 import time
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _minutes_since_last(last_date, end_date: datetime) -> float:
+    """Compare stored parquet timestamp (UTC) and target end_date in Asia/Kolkata."""
+    last_ts = pd.Timestamp(last_date)
+    if last_ts.tzinfo is None:
+        last_ts = last_ts.tz_localize("UTC").tz_convert(IST)
+    else:
+        last_ts = last_ts.tz_convert(IST)
+
+    end_ts = pd.Timestamp(end_date)
+    if end_ts.tzinfo is None:
+        end_ts = end_ts.tz_localize(IST)
+    else:
+        end_ts = end_ts.tz_convert(IST)
+
+    return (end_ts - last_ts).total_seconds() / 60.0
 
 from Data.broker_data.Fyersbrocker import FyersBrocker
 from Data.historical_data.historical_data_scraper import (
@@ -40,9 +60,7 @@ def increment_data(
     os.makedirs(historical_data_path, exist_ok=True)
     filepath = os.path.join(historical_data_path, _safe_filename(symbol))
 
-    last_dt = pd.Timestamp(last_date).to_pydatetime().replace(tzinfo=None)
-    end_dt = end_date.replace(tzinfo=None)
-    diff_minutes = (end_dt - last_dt).total_seconds() / 60.0
+    diff_minutes = _minutes_since_last(last_date, end_date)
     if diff_minutes < 5:
         return True
 
@@ -101,7 +119,7 @@ def intraday_data(
     failed_symbols = []
     os.makedirs(historical_data_path, exist_ok=True)
     if end_date is None:
-        end_date = datetime.now()
+        end_date = datetime.now(IST)
 
     symbols_list = collect_symbols(
         "/Users/sharmanjeurkar/Projects/SequenceAlpha/trades_acc1_baseline.csv"
@@ -112,9 +130,7 @@ def intraday_data(
                 s, historical_data_path=historical_data_path
             )
             if last_date is not None:
-                last_dt = pd.Timestamp(last_date).to_pydatetime().replace(tzinfo=None)
-                end_dt = end_date.replace(tzinfo=None)
-                if (end_dt - last_dt).total_seconds() / 60.0 < 5:
+                if _minutes_since_last(last_date, end_date) < 5:
                     print(f"{s} already up to date")
                     continue
                 else:
@@ -157,4 +173,4 @@ if __name__ == "__main__":
     # if symbols:
     #     print(symbols[-1])
 
-    intraday_data(resolution="5", DAYS=90, total_chunks=4, end_date=datetime.now())
+    intraday_data(resolution="5", DAYS=90, total_chunks=4, end_date=datetime.now(IST))
