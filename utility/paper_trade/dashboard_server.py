@@ -8,6 +8,7 @@ import asyncio
 import json
 import math
 import os
+import sys
 import time as time_mod
 import aiohttp
 from aiohttp import web
@@ -17,6 +18,8 @@ from datetime import datetime, time, timedelta
 
 PORT = 8765
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
 STATE_PATH = os.path.join(BASE_DIR, "portfolio_state.json")
 STATE_ACC1_PATH = os.path.join(BASE_DIR, "portfolio_state_account_1_5y.json")
@@ -38,7 +41,7 @@ SUMMARY_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary.csv")
 SUMMARY_ACC1_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary_account_1_5y.csv")
 SUMMARY_ACC2_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary_account_2_10y.csv")
 DUAL_SUMMARY_PATH = os.path.join(BASE_DIR, "dual_account_backtest_summary.csv")
-HIST_DATA_DIR = os.path.join(BASE_DIR, "Data", "historical_data", "data")
+from Data.historical_data.paths import HISTORICAL_DATA_PATH as HIST_DATA_DIR
 
 clients = set()
 _chart_cache = {}

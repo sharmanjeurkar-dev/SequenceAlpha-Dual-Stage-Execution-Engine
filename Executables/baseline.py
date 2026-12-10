@@ -52,7 +52,7 @@ else:
         resolution=RESOLUTION, DAYS=DAYS, total_chunks=TOTAL_CHUNKS, end_date=END_DATE
     )
 # accessing the benchmark_data file
-benchmark_df = pd.read_parquet("Data/historical_data/data/NSE_NIFTY50-INDEX.parquet")
+benchmark_df = pd.read_parquet(os.path.join(HISTORICAL_DATA_PATH, "NSE_NIFTY50-INDEX.parquet"))
 
 universal_df, failure_df = build_training_set(
     snapshot_date=datetime.strftime(TODAY, "%Y-%m-%d")

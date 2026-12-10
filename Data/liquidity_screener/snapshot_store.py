@@ -11,7 +11,7 @@ def _parse_date_from_filename(f: str):
 path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshots")
 
 
-HIST_DATA_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "historical_data", "data")
+from Data.historical_data.paths import HISTORICAL_DATA_PATH as HIST_DATA_PATH
 
 
 def get_point_in_time_universe(target_date_str: str, min_turnover: float = 5_000_000.0) -> pd.DataFrame:

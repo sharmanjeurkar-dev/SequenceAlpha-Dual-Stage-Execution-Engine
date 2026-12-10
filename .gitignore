@@ -20,6 +20,8 @@ Data/historical_data/data
 Data/cache/
 Data/liquidity_screener/snapshots/
 *.png
+Executables/run_dual_account_backtest.py
+Data/historical_data/backfill_deep_history.py
 *.csv
 
 # Frontend artifacts
@@ -32,15 +34,6 @@ portfolio_state.json
 
 # System & Cache
 .DS_Store
-
-# Kaggle local staging & outputs
-kaggle/
-kaggle/build/
-kaggle/outputs/
-kaggle/config.env
-kaggle/kaggle.json
-!kaggle/config.env.example
-!kaggle/notebooks/*.ipynb
 
 automation/
 models/

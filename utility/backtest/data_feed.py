@@ -10,7 +10,7 @@ class TFTData(bt.feeds.PandasData):
     Extends Backtrader PandasData to include TFT predicted return scores.
     """
 
-    lines = ("score", "p10", "p90")
+    lines = ("score", "p10", "p90", "trailing_turnover")
 
     params = (
         ("datetime", None),  # Use DatetimeIndex
@@ -23,5 +23,6 @@ class TFTData(bt.feeds.PandasData):
         ("score", "p50_returns_predicted"),
         ("p10", "p10"),
         ("p90", "p90"),
+        ("trailing_turnover", -1),
     )
 
