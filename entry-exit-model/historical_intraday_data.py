@@ -110,6 +110,11 @@ def increment_data(
         print(f"Incremental intraday fetch returned no data for {symbol}")
         return False
 
+    missing_ranges = new_df.attrs.get("missing_ranges")
+    if missing_ranges:
+        print(f"Incremental intraday fetch incomplete for {symbol}: {missing_ranges}")
+        return False
+
     combined = pd.concat([df, new_df])
     combined = combined[~combined.index.duplicated(keep="last")].sort_index()
     combined.to_parquet(filepath, index=True)

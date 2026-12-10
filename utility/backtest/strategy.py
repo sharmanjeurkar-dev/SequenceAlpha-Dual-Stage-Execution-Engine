@@ -517,13 +517,11 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
                             continue
                         if self.p.hygiene_skip_circuit_lock and d.high[0] == d.low[0]:
                             continue
-                        hist_len = min(len(d.close), 20)
-                        if hist_len >= 5:
-                            c_arr = np.array(d.close.get(size=hist_len), dtype=float)
-                            v_arr = np.array(d.volume.get(size=hist_len), dtype=float)
-                            avg_to = float(np.mean(c_arr * v_arr))
-                            if avg_to < self.p.hygiene_min_turnover:
-                                continue
+                        if not hasattr(d, "trailing_turnover"):
+                            continue
+                        avg_to = d.trailing_turnover[0]
+                        if not math.isfinite(avg_to) or avg_to < self.p.hygiene_min_turnover:
+                            continue
 
                     if self.p.filter_news_breakout:
                         if len(d.close) >= 2:

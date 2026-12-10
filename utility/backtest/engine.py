@@ -65,6 +65,12 @@ def load_candidate_feeds(oos_predictions_df):
         if price_df.index.tz is not None:
             price_df.index = price_df.index.tz_localize(None)
 
+        # Use actual candles, including pre-test history, before aligning feeds.
+        price_df = price_df.sort_index()
+        price_df["trailing_turnover"] = (
+            (price_df["Close"] * price_df["Volume"]).rolling(20, min_periods=5).mean()
+        )
+
         # Merge with symbol's out-of-sample predictions
         sym_preds = oos_predictions_df[oos_predictions_df["symbol"] == sym].copy()
         sym_preds["date"] = pd.to_datetime(sym_preds["date"])
