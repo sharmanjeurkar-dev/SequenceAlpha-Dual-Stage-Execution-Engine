@@ -181,6 +181,7 @@ class FyersBrocker(BrockerInterface):
     ) -> pd.DataFrame | None:
         all_data = []
         failed_chunks = []
+        no_data_chunks = []
         MAX_RETRIES = 2
         RETRY_DELAY_SECOND = 2
 
@@ -239,6 +240,9 @@ class FyersBrocker(BrockerInterface):
                     all_data.append(df_chunk)
                     time.sleep(1)
                     break
+                elif response.get("s") == "no_data":
+                    no_data_chunks.append((chunk_start, chunk_end))
+                    break
                 else:
                     time.sleep(RETRY_DELAY_SECOND**j)
                     print(
@@ -253,6 +257,10 @@ class FyersBrocker(BrockerInterface):
                 print(
                     f"Chunk {chunk_start} to {chunk_end} failed after {MAX_RETRIES} attempts"
                 )
+
+        if not all_data:
+            print("Failed to load any candles for requested range")
+            return None
 
         failure = len(failed_chunks)
         successful_chunks = total_chunks - failure
@@ -277,9 +285,23 @@ class FyersBrocker(BrockerInterface):
 
             # Set Datetime as index
             final_df.set_index("Datetime", inplace=True)
-            final_df.attrs["missing_ranges"] = [
-                (str(start), str(end)) for start, end in failed_chunks
-            ]
+
+            # Separate verified pre-listing no_data chunks (strictly older than earliest traded bar)
+            # from true missing/failed chunks (errors or no_data gaps after listing).
+            min_date = final_df.index.min().normalize()
+            pre_listing = []
+            missing = [(str(start), str(end)) for start, end in failed_chunks]
+            for start, end in no_data_chunks:
+                end_ts = pd.Timestamp(end)
+                if end_ts.tzinfo is not None:
+                    end_ts = end_ts.tz_convert("UTC").tz_localize(None)
+                if end_ts.normalize() <= min_date:
+                    pre_listing.append((str(start), str(end)))
+                else:
+                    missing.append((str(start), str(end)))
+
+            final_df.attrs["pre_listing_ranges"] = pre_listing
+            final_df.attrs["missing_ranges"] = missing
             return final_df
 
     # live data pooling

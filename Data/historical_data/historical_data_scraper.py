@@ -360,14 +360,20 @@ def update_all_parquet_data(
         # 1. Update benchmarks
         if verbose:
             print(f"[{datetime.now().strftime('%H:%M:%S')}] Updating benchmarks (NIFTY 50 & NASDAQ 100)...")
-        save_benchmark_data(
-            resolution="1D",
-            DAYS=365,
-            total_chunks=15,
-            end_date=end_date,
-            historical_data_path=historical_data_path,
+        nifty_ok = bool(
+            save_benchmark_data(
+                resolution="1D",
+                DAYS=365,
+                total_chunks=15,
+                end_date=end_date,
+                historical_data_path=historical_data_path,
+            )
         )
-        update_nasdaq_benchmark(end_date=end_date, historical_data_path=historical_data_path)
+        nasdaq_ok = bool(
+            update_nasdaq_benchmark(
+                end_date=end_date, historical_data_path=historical_data_path
+            )
+        )
 
         # 2. Find all symbol parquet files
         files = glob.glob(os.path.join(historical_data_path, "*.parquet"))
@@ -378,6 +384,14 @@ def update_all_parquet_data(
         updated_count = 0
         already_up_to_date = 0
         failed_symbols = []
+        if not nifty_ok:
+            failed_symbols.append(BENCHMARK_SYMBOL)
+            if verbose:
+                print(f"⚠️ Benchmark update failed for {BENCHMARK_SYMBOL}")
+        if not nasdaq_ok:
+            failed_symbols.append("NASDAQ:NDX-INDEX")
+            if verbose:
+                print("⚠️ Benchmark update failed for NASDAQ:NDX-INDEX")
 
         if verbose:
             print(f"[{datetime.now().strftime('%H:%M:%S')}] Found {total_files} stock parquet files to check as of {today_date} (using {max_workers} parallel workers).")
@@ -439,6 +453,7 @@ def update_all_parquet_data(
 
         summary = {
             "as_of_date": str(today_date),
+            "benchmarks": {"nifty": nifty_ok, "nasdaq": nasdaq_ok},
             "total_symbols": total_files,
             "updated": updated_count,
             "already_up_to_date": already_up_to_date,
