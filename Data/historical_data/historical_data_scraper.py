@@ -124,6 +124,8 @@ def bootstarp_symbol_history(
     except Exception as e:
         print(f"Bootstrap failed for {symbol}: {e}")
         df = None
+    if df is not None and df.attrs.get("missing_ranges"):
+        df = None
 
     if df is None or df.empty:
         alt_sym = None
@@ -143,6 +145,8 @@ def bootstarp_symbol_history(
                 )
             except Exception as e:
                 print(f"Bootstrap alternate symbol {alt_sym} failed: {e}")
+                alt_df = None
+            if alt_df is not None and alt_df.attrs.get("missing_ranges"):
                 alt_df = None
             if alt_df is not None and not alt_df.empty:
                 df = alt_df.copy()
