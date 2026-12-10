@@ -184,6 +184,13 @@ def run_backtest(
     news_breakout_return_thresh=0.05,
     news_breakout_gap_thresh=0.035,
     news_breakout_vol_mult=2.0,
+    enable_hygiene_gate=True,
+    hygiene_eq_only=False,
+    hygiene_min_price=20.0,
+    hygiene_min_turnover=1e7,
+    hygiene_skip_circuit_lock=False,
+    cash_buffer=0.15,
+    bear_cash_buffer=0.50,
 ):
     """
     Executes the full event-driven Backtrader simulation using Rolling Cohorts (Strategy C).
@@ -255,7 +262,8 @@ def run_backtest(
         total_positions=total_positions,
         holding_bars=holding_bars,
         daily_cohort_size=cohort_size,
-        cash_buffer=0.05,
+        cash_buffer=cash_buffer,
+        bear_cash_buffer=bear_cash_buffer,
         require_positive_score=require_positive_score,
         min_upside_skew=effective_min_upside_skew,
         enable_regime_gate=enable_regime_gate,
@@ -278,6 +286,12 @@ def run_backtest(
         strat_kwargs["news_breakout_return_thresh"] = news_breakout_return_thresh
         strat_kwargs["news_breakout_gap_thresh"] = news_breakout_gap_thresh
         strat_kwargs["news_breakout_vol_mult"] = news_breakout_vol_mult
+    if enable_hygiene_gate:
+        strat_kwargs["enable_hygiene_gate"] = True
+        strat_kwargs["hygiene_eq_only"] = hygiene_eq_only
+        strat_kwargs["hygiene_min_price"] = hygiene_min_price
+        strat_kwargs["hygiene_min_turnover"] = hygiene_min_turnover
+        strat_kwargs["hygiene_skip_circuit_lock"] = hygiene_skip_circuit_lock
 
     cerebro.addstrategy(TFTRollingCohortsStrategy, **strat_kwargs)
 

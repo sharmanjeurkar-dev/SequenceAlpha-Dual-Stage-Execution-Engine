@@ -238,14 +238,14 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("total_positions", 15),
         ("holding_bars", 5),
         ("daily_cohort_size", 3),
-        ("cash_buffer", 0.05),
+        ("cash_buffer", 0.15),
         ("min_score", -999.0),
         ("require_positive_score", True),  # Conviction Gate: require p50 > 0.0 (above market median rank)
         ("min_upside_skew", 1.25),         # Upside/Downside skew filter: p90 / |p10| >= 1.25
         ("enable_regime_gate", True),      # Macro Regime Gate: throttle exposure when Nifty 50 < 200D SMA
         ("regime_map", None),              # Dict[date, bool]: True = Bull/Normal regime, False = Bear regime
         ("bear_cohort_size", 1),           # Max daily entries during Bear regime (down from 3)
-        ("bear_cash_buffer", 0.30),        # Elevated cash buffer during Bear regime (30%)
+        ("bear_cash_buffer", 0.50),        # Elevated cash buffer during Bear regime (50%)
         ("use_dynamic_sizing", True),      # Pillar 1: Dynamic inverse-volatility sizing
         ("use_sharpe_ranking", False),     # Raw high-conviction p50 sorting captures top momentum leaders
         ("enable_kill_switch", True),      # Hybrid: Mid-week emergency cut
@@ -275,6 +275,11 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("news_breakout_return_thresh", 0.05), # 5.0% single-day price move
         ("news_breakout_gap_thresh", 0.035),   # 3.5% opening gap
         ("news_breakout_vol_mult", 2.0),       # 2.0x 20D average volume surge
+        ("enable_hygiene_gate", True),         # Execution hygiene: Close >= min_price, 20D avg turnover >= min_turnover
+        ("hygiene_eq_only", False),            # Optional: restrict to -EQ only (exclude -BE/-BZ/-SM/-ST)
+        ("hygiene_min_price", 20.0),           # Minimum ₹20 price floor
+        ("hygiene_min_turnover", 1e7),         # Minimum ₹1 Cr 20D average daily rupee turnover
+        ("hygiene_skip_circuit_lock", False),  # Optional: skip candidates whose prior daily bar had High == Low
         ("verbose", False),
     )
 
@@ -503,6 +508,21 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
                         if hist_len >= 10:
                             sma20 = float(np.mean(d.close.get(size=hist_len)))
                             if close_px < sma20:
+                                continue
+
+                    if self.p.enable_hygiene_gate:
+                        if self.p.hygiene_eq_only and not str(d._name).endswith("-EQ"):
+                            continue
+                        if close_px < self.p.hygiene_min_price:
+                            continue
+                        if self.p.hygiene_skip_circuit_lock and d.high[0] == d.low[0]:
+                            continue
+                        hist_len = min(len(d.close), 20)
+                        if hist_len >= 5:
+                            c_arr = np.array(d.close.get(size=hist_len), dtype=float)
+                            v_arr = np.array(d.volume.get(size=hist_len), dtype=float)
+                            avg_to = float(np.mean(c_arr * v_arr))
+                            if avg_to < self.p.hygiene_min_turnover:
                                 continue
 
                     if self.p.filter_news_breakout:
