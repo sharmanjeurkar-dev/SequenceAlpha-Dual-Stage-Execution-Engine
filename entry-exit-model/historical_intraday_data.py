@@ -83,6 +83,8 @@ def increment_data(
         )
     except Exception:
         new_df = None
+    if new_df is not None and new_df.attrs.get("missing_ranges"):
+        new_df = None
 
     if new_df is None or new_df.empty:
         alt_sym = None
@@ -101,6 +103,8 @@ def increment_data(
                     total_chunks=chunks,
                 )
             except Exception:
+                alt_df = None
+            if alt_df is not None and alt_df.attrs.get("missing_ranges"):
                 alt_df = None
             if alt_df is not None and not alt_df.empty:
                 new_df = alt_df.copy()
