@@ -61,8 +61,7 @@ def compute_vol_surge_ratio(df: pd.DataFrame, lookback_days: int = 20) -> pd.Dat
         Volume up to this exact same time slot.
     """
     out = df.copy()
-    if "slot_rvol" not in out.columns:
-        out = _slot_volume(out, lookback_days=lookback_days)
+    out = _slot_volume(out, lookback_days=lookback_days)
 
     out["vol_surge_ratio"] = out["slot_rvol"]
 

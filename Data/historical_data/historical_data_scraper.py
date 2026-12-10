@@ -123,9 +123,32 @@ def bootstarp_symbol_history(
         )
     except Exception as e:
         print(f"Bootstrap failed for {symbol}: {e}")
-        return False
+        df = None
 
-    if df is None:
+    if df is None or df.empty:
+        alt_sym = None
+        if symbol.endswith("-EQ"):
+            alt_sym = symbol[:-3] + "-BE"
+        elif symbol.endswith("-BE"):
+            alt_sym = symbol[:-3] + "-EQ"
+
+        if alt_sym:
+            try:
+                alt_df = broker.scrape_data(
+                    symbol=alt_sym,
+                    resolution=resolution,
+                    end_date=end_date,
+                    DAYS=DAYS,
+                    total_chunks=total_chunks,
+                )
+            except Exception as e:
+                print(f"Bootstrap alternate symbol {alt_sym} failed: {e}")
+                alt_df = None
+            if alt_df is not None and not alt_df.empty:
+                df = alt_df.copy()
+                df["symbol"] = symbol
+
+    if df is None or df.empty:
         print(f"Bootstrap returned no data for {symbol}")
         return False
 

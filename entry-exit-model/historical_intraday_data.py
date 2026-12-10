@@ -1,3 +1,4 @@
+import math
 import os
 import time
 from datetime import datetime
@@ -64,14 +65,21 @@ def increment_data(
     if diff_minutes < 5:
         return True
 
-    lookback_days = min(max(int(diff_minutes // 1440) + 2, 2), 95)
+    gap_days = max(int(diff_minutes // 1440) + 2, 2)
+    if gap_days <= 95:
+        chunk_days = gap_days
+        chunks = 1
+    else:
+        chunk_days = 90
+        chunks = math.ceil(gap_days / chunk_days)
+
     try:
         new_df = broker.scrape_data(
             symbol=symbol,
             resolution=resolution,
             end_date=end_date,
-            DAYS=lookback_days,
-            total_chunks=1,
+            DAYS=chunk_days,
+            total_chunks=chunks,
         )
     except Exception:
         new_df = None
@@ -89,8 +97,8 @@ def increment_data(
                     symbol=alt_sym,
                     resolution=resolution,
                     end_date=end_date,
-                    DAYS=lookback_days,
-                    total_chunks=1,
+                    DAYS=chunk_days,
+                    total_chunks=chunks,
                 )
             except Exception:
                 alt_df = None

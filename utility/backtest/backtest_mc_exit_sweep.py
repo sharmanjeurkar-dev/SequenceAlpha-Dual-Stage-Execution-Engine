@@ -1,14 +1,18 @@
 """
-Standalone 3.5-Year Backtest & Hyperparameter Sweep for SequenceAlpha Stage-3 Exit Model
-(Daily Monte Carlo + Minimax Optimal Stopping Exit).
+Standalone 3.5-Year Fixed-Trade Counterfactual Backtest & Hyperparameter Sweep
+for SequenceAlpha Stage-3 Exit Model (Daily Monte Carlo + Minimax Optimal Stopping Exit).
+
+Note: Evaluates fixed-trade counterfactuals (holding baseline entry share counts fixed
+without re-running Backtrader live cash gating) while reconstructing exact daily MTM
+exposure over each simulated `[entry_date, exit_dt]` interval.
 
 Strictly read-only with respect to `entry-exit-model/`:
 - Imports `simulate_trade_exit` directly from `entry-exit-model/monte_carlo.py`
-- Loads daily OHLCV parquets from `Data/historical_data/data/`
+- Loads daily OHLCV parquets from `Data/historical_data/data/daily/`
 - Merges real daily TFT OOS quantiles (`p10`, `p50_returns_predicted`, `p90`)
 - Evaluates across Account 1 (5Y Champion, 2023-2026) and outputs both:
   1. Trade-Level Comparison Report
-  2. Full Portfolio-Level Comparison Report (Ending Capital, CAGR, Sharpe, Max DD, PF)
+  2. Counterfactual Portfolio-Level Comparison Report (Ending Capital, CAGR, Sharpe, Max DD, PF)
 """
 
 import os
