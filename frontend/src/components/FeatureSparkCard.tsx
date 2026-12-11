@@ -9,6 +9,7 @@ interface FeatureSparkCardProps {
 export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) => {
   const [expanded, setExpanded] = useState(false);
   const [panBack, setPanBack] = useState(0);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   useEffect(() => {
     if (!expanded) return;
@@ -27,7 +28,18 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
   const sliceStart = Math.max(0, sliceEnd - winLen);
   const visible = pts.slice(sliceStart, sliceEnd);
 
-  const renderSvg = (height: number, showGrid: boolean) => {
+  const hoveredPoint =
+    hoverIdx !== null && visible[hoverIdx] ? visible[hoverIdx] : null;
+  const displayValue = hoveredPoint ? hoveredPoint.value : feature.latest;
+
+  const handlePointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (visible.length < 2) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(rect.width, 1)));
+    setHoverIdx(Math.round(ratio * (visible.length - 1)));
+  };
+
+  const renderInteractiveChart = (height: number, showGrid: boolean) => {
     if (visible.length < 2) {
       return (
         <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
@@ -35,6 +47,7 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
         </div>
       );
     }
+
     const vals = visible.map((p) => p.value);
     let minV = Math.min(...vals);
     let maxV = Math.max(...vals);
@@ -42,53 +55,118 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
       minV -= 1;
       maxV += 1;
     }
+
     const w = 320;
     const h = height;
-    const pad = showGrid ? 10 : 4;
-    const plotW = w - pad * 2;
-    const plotH = h - pad * 2;
+    const padX = showGrid ? 8 : 4;
+    const padY = showGrid ? 10 : 6;
+    const plotW = w - padX * 2;
+    const plotH = h - padY * 2;
 
-    const coords = visible.map((p, idx) => {
-      const x = pad + (idx / (visible.length - 1)) * plotW;
-      const y = pad + plotH - ((p.value - minV) / (maxV - minV)) * plotH;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    });
+    const xOf = (idx: number) => padX + (idx / (visible.length - 1)) * plotW;
+    const yOf = (v: number) => padY + plotH - ((v - minV) / (maxV - minV)) * plotH;
+
+    const coords = visible.map((p, idx) => `${xOf(idx).toFixed(1)},${yOf(p.value).toFixed(1)}`);
 
     const zeroInBounds = minV < 0 && maxV > 0;
-    const zeroY = zeroInBounds ? pad + plotH - ((0 - minV) / (maxV - minV)) * plotH : null;
+    const zeroY = zeroInBounds ? yOf(0) : null;
+
+    const hx = hoverIdx !== null && visible[hoverIdx] ? xOf(hoverIdx) : null;
+    const hy = hoverIdx !== null && visible[hoverIdx] ? yOf(visible[hoverIdx].value) : null;
+    const hxPct = hx !== null ? (hx / w) * 100 : null;
+    const hyPct = hy !== null ? (hy / h) * 100 : null;
 
     return (
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        preserveAspectRatio="none"
-        className="w-full h-full block"
-        aria-hidden="true"
+      <div
+        onPointerMove={handlePointer}
+        onPointerDown={handlePointer}
+        onPointerLeave={() => setHoverIdx(null)}
+        className="relative w-full h-full cursor-crosshair select-none"
       >
-        {showGrid && (
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          preserveAspectRatio="none"
+          className="w-full h-full block"
+          aria-hidden="true"
+        >
+          {showGrid && (
+            <>
+              <line x1={padX} y1={padY} x2={w - padX} y2={padY} stroke="#E4E3DE" strokeWidth="1" />
+              <line x1={padX} y1={h / 2} x2={w - padX} y2={h / 2} stroke="#E4E3DE" strokeWidth="1" />
+              <line
+                x1={padX}
+                y1={h - padY}
+                x2={w - padX}
+                y2={h - padY}
+                stroke="#E4E3DE"
+                strokeWidth="1"
+              />
+            </>
+          )}
+          {zeroY !== null && (
+            <line
+              x1={padX}
+              y1={zeroY}
+              x2={w - padX}
+              y2={zeroY}
+              stroke="#C9C7BF"
+              strokeDasharray="3 3"
+              strokeWidth="1"
+            />
+          )}
+          <polyline
+            fill="none"
+            stroke="#141413"
+            strokeWidth={showGrid ? '1.8' : '1.5'}
+            points={coords.join(' ')}
+          />
+          {hx !== null && hy !== null && (
+            <>
+              <line
+                x1={hx}
+                y1={0}
+                x2={hx}
+                y2={h}
+                stroke="#575652"
+                strokeDasharray="2 2"
+                strokeWidth="1"
+              />
+              <line
+                x1={0}
+                y1={hy}
+                x2={w}
+                y2={hy}
+                stroke="#575652"
+                strokeDasharray="2 2"
+                strokeWidth="1"
+              />
+            </>
+          )}
+        </svg>
+
+        {/* TradingView-style active dot + value/date badge on hover */}
+        {hoveredPoint && hxPct !== null && hyPct !== null && (
           <>
-            <line x1={pad} y1={pad} x2={w - pad} y2={pad} stroke="#E4E3DE" strokeWidth="1" />
-            <line x1={pad} y1={h / 2} x2={w - pad} y2={h / 2} stroke="#E4E3DE" strokeWidth="1" />
-            <line x1={pad} y1={h - pad} x2={w - pad} y2={h - pad} stroke="#E4E3DE" strokeWidth="1" />
+            <span
+              style={{
+                left: `${hxPct}%`,
+                top: `${hyPct}%`,
+              }}
+              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-[var(--accent-signal)] border border-white"
+            />
+            <div
+              style={{
+                left: hxPct > 55 ? '6px' : 'auto',
+                right: hxPct > 55 ? 'auto' : '6px',
+                top: '4px',
+              }}
+              className="pointer-events-none absolute px-1.5 py-0.5 rounded-[3px] bg-[var(--accent-primary)] text-[var(--text-inverse)] tabular-mono text-xs leading-tight"
+            >
+              {formatFeatureValue(hoveredPoint.value, feature.format)} · {hoveredPoint.time}
+            </div>
           </>
         )}
-        {zeroY !== null && (
-          <line
-            x1={pad}
-            y1={zeroY}
-            x2={w - pad}
-            y2={zeroY}
-            stroke="#C9C7BF"
-            strokeDasharray="3 3"
-            strokeWidth="1"
-          />
-        )}
-        <polyline
-          fill="none"
-          stroke="#141413"
-          strokeWidth={showGrid ? '1.8' : '1.5'}
-          points={coords.join(' ')}
-        />
-      </svg>
+      </div>
     );
   };
 
@@ -111,7 +189,7 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
         </div>
         <div className="text-right shrink-0">
           <div className="tabular-mono text-sm font-semibold text-[var(--text-primary)]">
-            {formatFeatureValue(feature.latest, feature.format)}
+            {formatFeatureValue(displayValue, feature.format)}
           </div>
           <button
             type="button"
@@ -119,6 +197,7 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
             onClick={() => {
               setExpanded((v) => !v);
               setPanBack(0);
+              setHoverIdx(null);
             }}
             className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2"
           >
@@ -128,10 +207,10 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
       </div>
 
       <div
-        style={{ height: expanded ? '156px' : '52px' }}
+        style={{ height: expanded ? '164px' : '58px' }}
         className="mt-2 w-full expand-transition bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-[4px] overflow-hidden"
       >
-        {renderSvg(expanded ? 156 : 52, expanded)}
+        {renderInteractiveChart(expanded ? 164 : 58, expanded)}
       </div>
 
       {expanded && visible.length >= 2 && (

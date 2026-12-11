@@ -39,10 +39,30 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
   const [selectedMode, setSelectedMode] = useState<'entry' | 'exit'>(isHeld ? 'exit' : 'entry');
   const [renderedCount, setRenderedCount] = useState<number>(0);
   const [resizeTick, setResizeTick] = useState<number>(0);
+  const [hoverStep, setHoverStep] = useState<number | null>(null);
+  const [hoverPriceY, setHoverPriceY] = useState<number | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const batchFrameRef = useRef<number | null>(null);
+  const mcGeomRef = useRef<{
+    steps: number;
+    padL: number;
+    padR: number;
+    padT: number;
+    padB: number;
+    plotW: number;
+    plotH: number;
+    minY: number;
+    maxY: number;
+    stepLabels: string[];
+    chosenPoints: number[];
+    realizedPath: number[];
+    pWait: number;
+    cvar: number;
+    fMean: number;
+  } | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -184,10 +204,10 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
     maxY += padY;
     const spanY = Math.max(maxY - minY, 0.01);
 
-    const padL = 62;
+    const padL = 70;
     const padR = 16;
     const padT = 12;
-    const padB = 22;
+    const padB = 26;
     const plotW = Math.max(40, w - padL - padR);
     const plotH = Math.max(40, h - padT - padB);
 
@@ -248,6 +268,24 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
         chosenPathIdx = i;
       }
     }
+
+    mcGeomRef.current = {
+      steps,
+      padL,
+      padR,
+      padT,
+      padB,
+      plotW,
+      plotH,
+      minY,
+      maxY,
+      stepLabels: Array.from({ length: steps + 1 }, (_, s) => activeMc.step_labels?.[s] ?? `t+${s}`),
+      chosenPoints: Array.from(paths[chosenPathIdx].points),
+      realizedPath: activeMc.realized_path || [],
+      pWait,
+      cvar: cvarVal,
+      fMean: activeMc.f_mean || startP,
+    };
 
     // Progressive batched rendering of all 10,000 paths on main thread
     const BATCH_SIZE = 1250;
@@ -412,6 +450,124 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
     };
   }, [activeMc, resizeTick, selectedMode, symbol]);
 
+  // Draw TradingView-style crosshair + axis price/step tags + tooltip on lightweight overlay canvas
+  useEffect(() => {
+    const overlay = overlayCanvasRef.current;
+    const container = containerRef.current;
+    const geom = mcGeomRef.current;
+    if (!overlay || !container) return;
+
+    const rect = container.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    if (overlay.width !== Math.round(rect.width * dpr) || overlay.height !== Math.round(rect.height * dpr)) {
+      overlay.width = Math.round(rect.width * dpr);
+      overlay.height = Math.round(rect.height * dpr);
+    }
+    const ctx = overlay.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+
+    if (!geom || hoverStep === null) return;
+    const { steps, padL, padT, plotW, plotH, minY, maxY, stepLabels, chosenPoints, realizedPath, pWait } = geom;
+    const spanY = Math.max(maxY - minY, 0.01);
+    const xOf = (s: number) => padL + (s / steps) * plotW;
+    const yOf = (val: number) => {
+      const clamped = Math.max(minY, Math.min(maxY, val));
+      return padT + plotH - ((clamped - minY) / spanY) * plotH;
+    };
+
+    const sIdx = Math.max(0, Math.min(steps, hoverStep));
+    const chosenVal = chosenPoints[sIdx] ?? pWait;
+    const realizedVal = sIdx < realizedPath.length ? realizedPath[sIdx] : null;
+    const hx = Math.round(xOf(sIdx)) + 0.5;
+    const hy = Math.round(hoverPriceY !== null ? Math.max(padT, Math.min(padT + plotH, hoverPriceY)) : yOf(chosenVal)) + 0.5;
+    const cursorPrice = maxY - ((hy - padT) / plotH) * spanY;
+
+    // Crosshair lines
+    ctx.save();
+    ctx.strokeStyle = 'rgba(20, 20, 19, 0.50)';
+    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(hx, padT);
+    ctx.lineTo(hx, padT + plotH);
+    ctx.moveTo(padL, hy);
+    ctx.lineTo(padL + plotW, hy);
+    ctx.stroke();
+    ctx.restore();
+
+    // Dot on validated path at hovered step
+    const cy = yOf(chosenVal);
+    ctx.beginPath();
+    ctx.arc(hx, cy, 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#1E7E48';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.stroke();
+
+    // TradingView Y-axis Price Tag
+    ctx.font = '600 12px "JetBrains Mono", monospace';
+    const yLbl = formatInr(cursorPrice, cursorPrice >= 10000 ? 0 : 2);
+    const yTagW = Math.min(padL - 2, Math.max(54, ctx.measureText(yLbl).width + 10));
+    const yTagH = 20;
+    const yTagTop = Math.max(padT, Math.min(padT + plotH - yTagH, hy - yTagH / 2));
+    ctx.fillStyle = '#18181B';
+    ctx.fillRect(padL - yTagW - 2, yTagTop, yTagW, yTagH);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'right';
+    ctx.fillText(yLbl, padL - 6, yTagTop + 14);
+
+    // TradingView X-axis Step Tag
+    const xLbl = stepLabels[sIdx] || `t+${sIdx}`;
+    const xTagW = Math.max(52, ctx.measureText(xLbl).width + 14);
+    const xTagH = 20;
+    const xTagLeft = Math.max(padL, Math.min(padL + plotW - xTagW, hx - xTagW / 2));
+    ctx.fillStyle = '#18181B';
+    ctx.fillRect(xTagLeft, padT + plotH + 4, xTagW, xTagH);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.fillText(xLbl, xTagLeft + xTagW / 2, padT + plotH + 18);
+
+    // Compact floating tooltip card
+    const tipLines = [
+      { text: `${xLbl} · Validated ${formatInr(chosenVal)}`, color: '#1E7E48', bold: true },
+      ...(realizedVal !== null ? [{ text: `Realized ${formatInr(realizedVal)}`, color: '#141413' }] : []),
+      { text: `P_wait ${formatInr(pWait)}`, color: '#8F5106' },
+    ];
+    ctx.font = '12px "JetBrains Mono", monospace';
+    const boxW = Math.max(...tipLines.map((l) => ctx.measureText(l.text).width)) + 18;
+    const boxH = tipLines.length * 16 + 10;
+    const preferRight = hx + 12 + boxW <= padL + plotW;
+    const boxX = preferRight ? hx + 12 : Math.max(padL + 6, hx - 12 - boxW);
+    const boxY = Math.max(padT + 4, Math.min(padT + plotH - boxH - 4, cy - boxH / 2));
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeStyle = '#C9C7BF';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+
+    tipLines.forEach((ln, idx) => {
+      ctx.font = `${ln.bold ? '600 ' : ''}12px "JetBrains Mono", monospace`;
+      ctx.fillStyle = ln.color;
+      ctx.textAlign = 'left';
+      ctx.fillText(ln.text, boxX + 9, boxY + 16 + idx * 16);
+    });
+  }, [hoverPriceY, hoverStep, renderedCount]);
+
+  const handleOverlayPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const geom = mcGeomRef.current;
+    const overlay = overlayCanvasRef.current;
+    if (!geom || !overlay) return;
+    const rect = overlay.getBoundingClientRect();
+    const relX = e.clientX - rect.left - geom.padL;
+    const ratio = Math.max(0, Math.min(1, relX / Math.max(geom.plotW, 1)));
+    setHoverStep(Math.round(ratio * geom.steps));
+    setHoverPriceY(e.clientY - rect.top);
+  };
+
   const signalText = activeMc?.signal || 'Unavailable';
   const isActionSignal =
     signalText.startsWith('BUY_NOW') || signalText.startsWith('EXIT_NOW');
@@ -479,16 +635,26 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
         </div>
       ) : (
         <>
-          {/* Compact 176px Canvas */}
+          {/* Compact 184px Canvas + Interactive Crosshair Overlay */}
           <div
             ref={containerRef}
-            className="w-full h-[176px] relative border border-[var(--border-subtle)] rounded-[4px] overflow-hidden bg-[var(--bg-surface)]"
+            className="w-full h-[184px] relative border border-[var(--border-subtle)] rounded-[4px] overflow-hidden bg-[var(--bg-surface)]"
           >
             <canvas
               ref={canvasRef}
               role="img"
               aria-label={`${selectedMode} Monte Carlo 10,000 path simulation for ${symbol}`}
               className="absolute inset-0 w-full h-full block"
+            />
+            <canvas
+              ref={overlayCanvasRef}
+              onPointerMove={handleOverlayPointer}
+              onPointerDown={handleOverlayPointer}
+              onPointerLeave={() => {
+                setHoverStep(null);
+                setHoverPriceY(null);
+              }}
+              className="absolute inset-0 w-full h-full block cursor-crosshair"
             />
           </div>
 
