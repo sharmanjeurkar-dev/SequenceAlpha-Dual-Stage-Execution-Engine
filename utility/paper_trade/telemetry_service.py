@@ -1002,7 +1002,7 @@ def build_action_logs_and_diagnostics(
     events: list[dict[str, Any]] = []
 
     def _ingest_account_events(bundle: dict[str, Any], acc_label: str):
-        for o in bundle.get("orders", []):
+        for idx_o, o in enumerate(bundle.get("orders", [])):
             ts = str(o.get("timestamp", ""))
             sym = str(o.get("symbol", ""))
             act = str(o.get("action", "ORDER"))
@@ -1012,7 +1012,7 @@ def build_action_logs_and_diagnostics(
             slip = o.get("slippage", 0)
             reason = str(o.get("reason", ""))
             events.append({
-                "id": f"ord-{acc_label}-{o.get('order_id', ts)}",
+                "id": f"ord-{acc_label}-{idx_o}-{o.get('order_id', ts)}",
                 "timestamp": ts,
                 "account": acc_label,
                 "category": "FILL",
@@ -1027,7 +1027,7 @@ def build_action_logs_and_diagnostics(
                 },
             })
 
-        for t in bundle.get("trades", []):
+        for idx_t, t in enumerate(bundle.get("trades", [])):
             ex_dt = str(t.get("exit_date", ""))
             sym = str(t.get("symbol", ""))
             net_pnl = t.get("net_pnl", 0)
@@ -1035,7 +1035,7 @@ def build_action_logs_and_diagnostics(
             outcome = str(t.get("outcome", ""))
             ex_reason = str(t.get("exit_reason", ""))
             events.append({
-                "id": f"trd-{acc_label}-{t.get('trade_id', sym + ex_dt)}",
+                "id": f"trd-{acc_label}-{idx_t}-{t.get('trade_id', sym + ex_dt)}",
                 "timestamp": f"{ex_dt}T15:15:00" if len(ex_dt) == 10 else ex_dt,
                 "account": acc_label,
                 "category": "EXIT",

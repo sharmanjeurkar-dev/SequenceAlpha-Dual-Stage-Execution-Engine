@@ -38,9 +38,26 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
 }) => {
   const [selectedMode, setSelectedMode] = useState<'entry' | 'exit'>(isHeld ? 'exit' : 'entry');
   const [renderedCount, setRenderedCount] = useState<number>(0);
+  const [resizeTick, setResizeTick] = useState<number>(0);
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const batchFrameRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let lastW = el.clientWidth;
+    const ro = new ResizeObserver((entries) => {
+      const nw = Math.round(entries[0]?.contentRect.width || 0);
+      if (nw > 0 && Math.abs(nw - lastW) >= 4) {
+        lastW = nw;
+        setResizeTick((t) => t + 1);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     if (isHeld && mcExit?.available) {
@@ -66,8 +83,9 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
     }
 
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
+    const container = containerRef.current;
+    if (!canvas || !container) return;
+    const rect = container.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const dpr = window.devicePixelRatio || 1;
@@ -218,7 +236,7 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
     let cursor = 0;
 
     const drawOverlays = () => {
-      // P_wait horizontal threshold
+      // P_wait horizontal threshold line
       const wy = Math.round(yOf(pWait)) + 0.5;
       ctx.save();
       ctx.strokeStyle = '#8F5106';
@@ -229,11 +247,6 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
       ctx.lineTo(padL + plotW, wy);
       ctx.stroke();
       ctx.restore();
-
-      ctx.fillStyle = '#8F5106';
-      ctx.font = '600 12px "JetBrains Mono", monospace';
-      ctx.textAlign = 'right';
-      ctx.fillText(`P_wait ₹${pWait.toFixed(2)}`, padL + plotW - 4, wy - 4);
 
       // Highlighted chosen / validated path out of the 10,000 simulations
       const chosen = paths[chosenPathIdx];
@@ -262,6 +275,17 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
         ctx.lineWidth = 1.8;
         ctx.stroke();
       }
+
+      // Paint P_wait label pill above path strokes so text remains crisp
+      const pWaitLbl = `P_wait ₹${pWait.toFixed(2)}`;
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      const pwWidth = ctx.measureText(pWaitLbl).width;
+      const pwY = Math.max(padT + 12, wy - 4);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
+      ctx.fillRect(padL + plotW - pwWidth - 8, pwY - 11, pwWidth + 6, 14);
+      ctx.fillStyle = '#8F5106';
+      ctx.textAlign = 'right';
+      ctx.fillText(pWaitLbl, padL + plotW - 4, pwY);
 
       // Decision / validation anchor dot
       const markStep = Math.min(steps, Math.max(0, activeMc.chosen_offset ?? steps));
@@ -326,7 +350,7 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
         batchFrameRef.current = null;
       }
     };
-  }, [activeMc, selectedMode, symbol]);
+  }, [activeMc, resizeTick, selectedMode, symbol]);
 
   const signalText = activeMc?.signal || 'Unavailable';
   const isActionSignal =
@@ -396,12 +420,15 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
       ) : (
         <>
           {/* Compact 176px Canvas */}
-          <div className="w-full h-[176px] border border-[var(--border-subtle)] rounded-[4px] overflow-hidden bg-[var(--bg-surface)]">
+          <div
+            ref={containerRef}
+            className="w-full h-[176px] relative border border-[var(--border-subtle)] rounded-[4px] overflow-hidden bg-[var(--bg-surface)]"
+          >
             <canvas
               ref={canvasRef}
               role="img"
               aria-label={`${selectedMode} Monte Carlo 10,000 path simulation for ${symbol}`}
-              className="w-full h-full block"
+              className="absolute inset-0 w-full h-full block"
             />
           </div>
 

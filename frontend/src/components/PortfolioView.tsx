@@ -258,7 +258,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
       ) : (
         /* Single Account Primary Metrics & Allocation Strip */
         <section aria-label="Portfolio performance summary" className="surface-card p-5 space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div>
               <div className="text-xs text-[var(--text-muted)]">Portfolio Value</div>
               <div className="tabular-mono text-xl font-semibold text-[var(--text-primary)] mt-0.5">
@@ -351,7 +351,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
       {/* Main Split: Active Holdings Table (7 cols) + Forward Paper Equity Curve (5 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Holdings Table */}
-        <section aria-labelledby="holdings-heading" className="lg:col-span-7 surface-card overflow-hidden">
+        <section aria-labelledby="holdings-heading" className="lg:col-span-7 min-w-0 surface-card overflow-hidden">
           <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 id="holdings-heading" className="text-base font-semibold">
@@ -470,7 +470,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
         </section>
 
         {/* Forward Live Paper Equity Chart (No Backtest Data) */}
-        <section aria-label="Forward paper equity" className="lg:col-span-5 space-y-3">
+        <section aria-label="Forward paper equity" className="lg:col-span-5 min-w-0 space-y-3">
           {forwardPaperBars.length >= 2 ? (
             <PriceLineChart
               symbol={`${activeAccId === 2 ? '10Y' : '5Y'} Forward Paper NAV`}

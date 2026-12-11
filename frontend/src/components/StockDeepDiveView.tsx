@@ -178,7 +178,7 @@ export const StockDeepDiveView: React.FC<StockDeepDiveViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* LEFT STAGE: Stock Summary, Line Price Chart, and Compact 10k Monte Carlo */}
           <div
-            className={`space-y-4 transition-all duration-200 ${
+            className={`space-y-4 min-w-0 w-full transition-all duration-200 ${
               priceExpanded ? 'lg:col-span-12' : 'lg:col-span-5'
             }`}
           >
@@ -335,7 +335,7 @@ export const StockDeepDiveView: React.FC<StockDeepDiveViewProps> = ({
 
           {/* RIGHT STAGE: All Signal Values, Gating Boxes & Rolling Feature Graphs */}
           <div
-            className={`space-y-5 ${
+            className={`space-y-5 min-w-0 w-full ${
               priceExpanded ? 'lg:col-span-12' : 'lg:col-span-7'
             }`}
           >

@@ -34,6 +34,7 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
   const [windowSize, setWindowSize] = useState<number>(64);
   const [endOffset, setEndOffset] = useState<number>(0); // 0 = latest bar
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pulsePhaseRef = useRef<number>(0);
   const animIdRef = useRef<number | null>(null);
@@ -92,8 +93,9 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
 
   const drawChart = useCallback(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
+    const container = containerRef.current;
+    if (!canvas || !container) return;
+    const rect = container.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const dpr = window.devicePixelRatio || 1;
@@ -177,8 +179,8 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
       ctx.stroke();
     }
 
-    // X-axis time labels along the active series span
-    const xTickCount = expanded ? 5 : 3;
+    // X-axis time labels along the active series span (2 intervals on compact prevents label collision)
+    const xTickCount = expanded ? 5 : 2;
     ctx.fillStyle = '#6B6963';
     ctx.font = '12px "JetBrains Mono", monospace';
     for (let i = 0; i <= xTickCount; i++) {
@@ -190,9 +192,16 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
     }
 
     // 2. FAINT DASHED HORIZONTAL & VERTICAL ENTRY / EXIT / STOP / TARGET LINES
-    markers.forEach((m) => {
-      if (m.price < minP || m.price > maxP) return;
-      const my = Math.round(yOf(m.price)) + 0.5;
+    const visibleMarkers = markers
+      .filter((m) => m.price >= minP && m.price <= maxP)
+      .slice(0, expanded ? 8 : 4)
+      .map((m) => ({ ...m, my: Math.round(yOf(m.price)) + 0.5 }))
+      .sort((a, b) => a.my - b.my);
+
+    const deferredLabels: Array<{ label: string; labelY: number; textCol: string }> = [];
+    const occupiedLabelYs: number[] = [];
+    visibleMarkers.forEach((m) => {
+      const my = m.my;
 
       let stroke = 'rgba(20, 20, 19, 0.30)';
       let textCol = '#575652';
@@ -231,10 +240,15 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
       }
       ctx.restore();
 
-      ctx.fillStyle = textCol;
-      ctx.font = '12px "JetBrains Mono", monospace';
-      ctx.textAlign = 'right';
-      ctx.fillText(m.label, padL + plotW - 4, my - 4);
+      // De-collide vertical label positions by at least 15px; paint after price line
+      let labelY = Math.max(padT + 11, my - 4);
+      while (occupiedLabelYs.some((uy) => Math.abs(uy - labelY) < 15)) {
+        labelY += 15;
+      }
+      if (labelY <= padT + plotH - 3) {
+        occupiedLabelYs.push(labelY);
+        deferredLabels.push({ label: m.label, labelY, textCol });
+      }
     });
 
     // 3. SUBTLE AREA WASH + CRISP PRICE LINE
@@ -266,6 +280,17 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
     ctx.lineWidth = 1.85;
     ctx.lineJoin = 'round';
     ctx.stroke();
+
+    // Paint marker label pills above the price stroke so text stays unobstructed
+    ctx.font = '12px "JetBrains Mono", monospace';
+    deferredLabels.forEach(({ label, labelY, textCol }) => {
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.fillRect(padL + plotW - tw - 8, labelY - 11, tw + 6, 14);
+      ctx.fillStyle = textCol;
+      ctx.textAlign = 'right';
+      ctx.fillText(label, padL + plotW - 4, labelY);
+    });
 
     // 4. ENDPOINT DOT (PULSING WHEN LIVE & AT LATEST; SOLID STATIC WHEN OFFLINE/CLOSED)
     if (isViewingLatest) {
@@ -326,9 +351,14 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
 
   useEffect(() => {
     drawChart();
-    const onResize = () => drawChart();
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', drawChart);
+      return () => window.removeEventListener('resize', drawChart);
+    }
+    const ro = new ResizeObserver(() => drawChart());
+    ro.observe(container);
+    return () => ro.disconnect();
   }, [drawChart]);
 
   useEffect(() => {
@@ -453,6 +483,7 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
 
       {/* Animated Height Canvas Container */}
       <div
+        ref={containerRef}
         style={{ height: expanded ? `${expandedHeight}px` : `${compactHeight}px` }}
         className="w-full expand-transition relative border border-[var(--border-subtle)] rounded-[4px] overflow-hidden bg-[var(--bg-surface)]"
       >
@@ -463,7 +494,7 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
           onWheel={handleWheel}
           aria-label={`Price line chart for ${symbol}`}
           role="img"
-          className="w-full h-full block"
+          className="absolute inset-0 w-full h-full block"
         />
       </div>
 

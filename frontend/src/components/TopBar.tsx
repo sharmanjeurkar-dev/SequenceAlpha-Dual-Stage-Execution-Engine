@@ -40,13 +40,13 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] sticky top-0 z-30">
-      <div className="max-w-[1400px] mx-auto px-4 md:px-6 h-14 flex items-center justify-between gap-4">
+      <div className="max-w-[1400px] mx-auto px-3 sm:px-4 md:px-6 min-h-14 py-1.5 flex flex-wrap items-center justify-between gap-2 sm:gap-4">
         {/* Brand Wordmark */}
-        <div className="flex items-center gap-6 min-w-0">
+        <div className="flex items-center gap-4 md:gap-6 min-w-0">
           <button
             type="button"
             onClick={() => onSelectView('portfolio')}
-            className="text-left font-semibold tracking-tight text-base text-[var(--text-primary)] shrink-0 touch-target flex items-center"
+            className="text-left font-semibold tracking-tight text-sm sm:text-base text-[var(--text-primary)] shrink-0 touch-target flex items-center"
           >
             SequenceAlpha
           </button>
@@ -79,7 +79,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {/* Account Switcher & Mobile Menu Button */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <div
             role="group"
             aria-label="Account selection"
@@ -87,9 +87,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             {(
               [
-                { id: '1', label: '5Y Account' },
-                { id: '2', label: '10Y Account' },
-                { id: 'compare', label: 'Compare' },
+                { id: '1', shortLabel: '5Y', fullLabel: '5Y Account' },
+                { id: '2', shortLabel: '10Y', fullLabel: '10Y Account' },
+                { id: 'compare', shortLabel: 'Dual', fullLabel: 'Compare' },
               ] as const
             ).map((acc) => {
               const active = accountMode === acc.id;
@@ -99,13 +99,14 @@ export const TopBar: React.FC<TopBarProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onSelectAccountMode(acc.id)}
-                  className={`h-7 px-2.5 rounded-[3px] text-xs font-medium transition-colors touch-target ${
+                  className={`h-7 px-2 sm:px-2.5 rounded-[3px] text-xs font-medium transition-colors touch-target ${
                     active
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-control)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
                   }`}
                 >
-                  {acc.label}
+                  <span className="sm:hidden">{acc.shortLabel}</span>
+                  <span className="hidden sm:inline">{acc.fullLabel}</span>
                 </button>
               );
             })}

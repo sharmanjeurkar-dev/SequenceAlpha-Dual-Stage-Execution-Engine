@@ -260,7 +260,7 @@ export const MultiChartView: React.FC<MultiChartViewProps> = ({
             return (
               <div
                 key={sym}
-                className={`space-y-2 transition-all duration-200 ${
+                className={`space-y-2 min-w-0 transition-all duration-200 ${
                   isExpanded ? 'md:col-span-2' : ''
                 }`}
               >

@@ -121,7 +121,7 @@ export const SearchAnalysisView: React.FC<SearchAnalysisViewProps> = ({ accountM
       {/* Main Split: Left Search Rail (3 cols) + Right Daily Analysis Stage (9 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Search Panel */}
-        <aside aria-label="Universe symbol search" className="lg:col-span-3 surface-card p-4 space-y-3">
+        <aside aria-label="Universe symbol search" className="lg:col-span-3 min-w-0 surface-card p-4 space-y-3">
           <div className="space-y-1.5">
             <label
               htmlFor="daily-universe-search-input"
@@ -195,7 +195,7 @@ export const SearchAnalysisView: React.FC<SearchAnalysisViewProps> = ({ accountM
         </aside>
 
         {/* Right Daily Analysis Stage */}
-        <div className="lg:col-span-9 space-y-5">
+        <div className="lg:col-span-9 min-w-0 space-y-5">
           {analysisLoading ? (
             <div role="status" className="surface-card p-6 text-sm text-[var(--text-secondary)]">
               Computing daily EOD training features and gating checks for {selectedSymbol}...
