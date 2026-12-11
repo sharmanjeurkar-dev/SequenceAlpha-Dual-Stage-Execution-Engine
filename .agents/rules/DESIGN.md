@@ -27,24 +27,26 @@ globs: ["frontend/**/*", "**/*.tsx", "**/*.ts", "**/*.css", "**/*.html"]
   --bg-surface-muted: #F2F1EE;
   --bg-surface-hover: #EAE9E4;
 
-  /* Typography Colors */
-  --text-primary: #141413;
-  --text-secondary: #575652;
-  --text-muted: #8A8882;
+  /* Typography Colors (WCAG AA Verified >= 4.5:1 on surfaces & tints) */
+  --text-primary: #141413;         /* 18.4:1 on surface, 17.5:1 on canvas */
+  --text-secondary: #575652;       /* 7.35:1 on surface, 6.50:1 on muted */
+  --text-muted: #6B6963;           /* 5.49:1 on surface, 4.86:1 on muted */
   --text-inverse: #FFFFFF;
 
   /* Borders & Dividers */
-  --border-subtle: #E4E3DE;
-  --border-strong: #C9C7BF;
+  --border-subtle: #E4E3DE;        /* Structural card/table hairlines */
+  --border-strong: #C9C7BF;        /* Emphasized structural dividers */
+  --border-control: #85837D;       /* >= 3.3:1 interactive input/button boundaries */
   --border-focus: #141413;
 
-  /* Brand & Semantic Accents (Strictly Limited) */
+  /* Brand & Semantic Accents (Strictly Limited & Contrast Verified) */
   --accent-primary: #18181B;       /* Primary action fill */
   --accent-primary-hover: #2E2E33;
-  --accent-signal: #D94E28;        /* Single warm vermilion highlight for active/critical states */
-  --status-success: #1E7E48;       /* Positive PnL, filled orders, healthy state */
-  --status-warning: #B4690E;       /* Caution, quarantine, elevated cash buffer */
-  --status-error: #C53030;         /* Negative PnL, stop cuts, rejected/offline state */
+  --accent-signal: #D94E28;        /* Warm vermilion highlight for CVaR strokes & active markers */
+  --accent-signal-text: #B83B1A;   /* >= 5.1:1 vermilion for small text labels */
+  --status-success: #1E7E48;       /* >= 4.6:1 positive PnL, filled orders, healthy state */
+  --status-warning: #8F5106;       /* >= 5.8:1 caution, quarantine, elevated cash buffer */
+  --status-error: #C53030;         /* >= 4.8:1 negative PnL, stop cuts, rejected/offline state */
 
   /* Subtle Semantic Tints (Data tables, callouts, chart fills) */
   --tint-success: #EDF7F1;

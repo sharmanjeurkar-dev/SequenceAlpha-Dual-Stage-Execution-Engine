@@ -41,7 +41,14 @@ SUMMARY_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary.csv")
 SUMMARY_ACC1_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary_account_1_5y.csv")
 SUMMARY_ACC2_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary_account_2_10y.csv")
 DUAL_SUMMARY_PATH = os.path.join(BASE_DIR, "dual_account_backtest_summary.csv")
+PAPER_DUAL_DAILY_PATH = os.path.join(BASE_DIR, "paper_trading_dual_daily_summary.csv")
 from Data.historical_data.paths import HISTORICAL_DATA_PATH as HIST_DATA_DIR
+from utility.paper_trade.telemetry_service import (
+    build_action_logs_and_diagnostics,
+    build_candidates_funnel,
+    build_symbol_analysis,
+    search_universe,
+)
 
 clients = set()
 _chart_cache = {}
@@ -871,8 +878,10 @@ async def handle_account_2(request):
 
 
 async def handle_dual_summary(request):
+    paper_dual = load_dual_summary(PAPER_DUAL_DAILY_PATH) if os.path.exists(PAPER_DUAL_DAILY_PATH) else []
     data = {
         "dual_comparison": load_dual_summary(),
+        "paper_dual_daily": paper_dual,
         "account_1": build_account_bundle(1),
         "account_2": build_account_bundle(2),
     }
@@ -1047,6 +1056,77 @@ async def handle_tft_candidates(request):
     return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
 
 
+async def handle_universe_search(request):
+    q = request.query.get("q", "")
+    limit = min(100, max(1, int(request.query.get("limit", "30") or "30")))
+    data = await asyncio.to_thread(search_universe, q, limit)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def handle_symbol_analysis(request):
+    sym = request.query.get("symbol", "").strip()
+    acc_id = 2 if request.query.get("account", "1") == "2" else 1
+    mode = request.query.get("mode", "live").strip().lower()
+
+    def _run():
+        s_file = STATE_ACC2_PATH if acc_id == 2 and os.path.exists(STATE_ACC2_PATH) else (
+            STATE_ACC1_PATH if os.path.exists(STATE_ACC1_PATH) else STATE_PATH
+        )
+        o_file = ORDERS_ACC2_PATH if acc_id == 2 and os.path.exists(ORDERS_ACC2_PATH) else ORDERS_ACC1_PATH
+        t_file = TRADES_ACC2_PATH if acc_id == 2 and os.path.exists(TRADES_ACC2_PATH) else TRADES_ACC1_PATH
+        st = load_json_safe(s_file)
+        target_sym = sym
+        if not target_sym:
+            slots = st.get("slots", []) if isinstance(st, dict) else []
+            target_sym = next((s["symbol"] for s in slots if isinstance(s, dict) and s.get("symbol")), "NSE:360ONE-EQ")
+
+        intra_series = []
+        if mode != "daily_only":
+            slots = st.get("slots", []) if isinstance(st, dict) else []
+            slot_info = next((s for s in slots if isinstance(s, dict) and s.get("symbol") == target_sym), None)
+            lq = (st.get("live_quotes", {}) if isinstance(st, dict) else {}).get(target_sym)
+            intra_series = build_1h_chart_series(target_sym, days=60, live_bar=lq, slot_info=slot_info)
+
+        orders = load_recent_orders(limit=50, filepath=o_file) if mode != "daily_only" else []
+        trades = load_recent_trades(limit=50, filepath=t_file) if mode != "daily_only" else []
+        return build_symbol_analysis(
+            symbol=target_sym,
+            acc_id=acc_id,
+            mode=mode,
+            state_dict=st,
+            intraday_chart_series=intra_series,
+            orders_list=orders,
+            trades_list=trades,
+        )
+
+    data = await asyncio.to_thread(_run)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def handle_candidates_funnel(request):
+    acc_id = 2 if request.query.get("account", "1") == "2" else 1
+
+    def _run():
+        s_file = STATE_ACC2_PATH if acc_id == 2 and os.path.exists(STATE_ACC2_PATH) else (
+            STATE_ACC1_PATH if os.path.exists(STATE_ACC1_PATH) else STATE_PATH
+        )
+        st = load_json_safe(s_file)
+        return build_candidates_funnel(acc_id=acc_id, state_dict=st, limit=25)
+
+    data = await asyncio.to_thread(_run)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def handle_action_logs(request):
+    def _run():
+        b1 = build_account_bundle(1)
+        b2 = build_account_bundle(2)
+        return build_action_logs_and_diagnostics(b1, b2, ws_clients_count=len(clients))
+
+    data = await asyncio.to_thread(_run)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
 async def init_app():
     app = web.Application()
     app.router.add_get("/ws", websocket_handler)
@@ -1060,6 +1140,10 @@ async def init_app():
     app.router.add_get("/api/trades", handle_trades)
     app.router.add_get("/api/daily-summary", handle_daily_summary)
     app.router.add_get("/api/tft-candidates", handle_tft_candidates)
+    app.router.add_get("/api/universe-search", handle_universe_search)
+    app.router.add_get("/api/symbol-analysis", handle_symbol_analysis)
+    app.router.add_get("/api/candidates-funnel", handle_candidates_funnel)
+    app.router.add_get("/api/action-logs", handle_action_logs)
 
     asyncio.create_task(periodic_state_broadcaster(app))
     return app
