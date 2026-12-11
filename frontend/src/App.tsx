@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { PortfolioView } from './components/PortfolioView';
+import { StockDeepDiveView } from './components/StockDeepDiveView';
 import { TopBar } from './components/TopBar';
 import { useEngineState } from './hooks/useSequenceAlphaData';
 import type { AccountMode, ViewId } from './types/telemetry';
@@ -56,27 +58,28 @@ export const App: React.FC = () => {
               Retry Connection
             </button>
           </div>
+        ) : activeView === 'portfolio' ? (
+          <PortfolioView
+            accountMode={accountMode}
+            account1={engine.account1}
+            account2={engine.account2}
+            paperDualDaily={engine.paperDualDaily}
+            onSelectSymbol={handleOpenSymbol}
+          />
+        ) : activeView === 'stock' ? (
+          <StockDeepDiveView
+            symbol={selectedSymbol}
+            accountMode={accountMode}
+            account1={engine.account1}
+            account2={engine.account2}
+            onSelectSymbol={handleOpenSymbol}
+            onBackToPortfolio={() => setActiveView('portfolio')}
+          />
         ) : (
           <div className="surface-card p-6">
             <h1 className="text-xl font-semibold tracking-tight">
-              SequenceAlpha Workspace ({activeView})
+              {activeView} view loading in next milestone...
             </h1>
-            <p className="text-sm text-[var(--text-secondary)] mt-1">
-              Connected to backend telemetry. Select a holding to inspect features.
-            </p>
-            {engine.account1?.slots
-              ?.filter((s) => s.symbol)
-              .slice(0, 3)
-              .map((s) => (
-                <button
-                  key={s.slot_id}
-                  type="button"
-                  onClick={() => s.symbol && handleOpenSymbol(s.symbol)}
-                  className="btn-secondary btn-compact mr-2 mt-3"
-                >
-                  {s.symbol}
-                </button>
-              ))}
           </div>
         )}
       </main>
