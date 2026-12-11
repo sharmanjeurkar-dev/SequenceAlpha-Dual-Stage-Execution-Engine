@@ -108,6 +108,14 @@ export const StockDeepDiveView: React.FC<StockDeepDiveViewProps> = ({
     isHeld && slot?.entry_price && slot?.ltp
       ? (slot.ltp - slot.entry_price) * slot.current_shares
       : null;
+  const slotDayPnlInr =
+    isHeld && slot
+      ? typeof slot.day_pnl === 'number'
+        ? slot.day_pnl
+        : slot.ltp && slot.day_change_pct
+        ? (slot.ltp - slot.ltp / (1 + slot.day_change_pct / 100)) * slot.current_shares
+        : 0
+      : null;
 
   const activeBars =
     chartResolution === 'intraday' &&
@@ -205,7 +213,7 @@ export const StockDeepDiveView: React.FC<StockDeepDiveViewProps> = ({
               </div>
 
               {isHeld && slot ? (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--border-subtle)] text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-[var(--border-subtle)] text-xs">
                   <div>
                     <div className="text-[var(--text-muted)]">Entry Price</div>
                     <div className="tabular-mono font-semibold text-[var(--text-primary)]">
@@ -214,7 +222,22 @@ export const StockDeepDiveView: React.FC<StockDeepDiveViewProps> = ({
                     <div className="tabular-mono text-[var(--text-muted)]">{slot.entry_date}</div>
                   </div>
                   <div>
-                    <div className="text-[var(--text-muted)]">Unrealized P&amp;L</div>
+                    <div className="text-[var(--text-muted)]">Day P&amp;L</div>
+                    <div
+                      className={`tabular-mono font-semibold ${
+                        (slotDayPnlInr ?? 0) >= 0
+                          ? 'text-[var(--status-success)]'
+                          : 'text-[var(--status-error)]'
+                      }`}
+                    >
+                      {formatSignedInr(slotDayPnlInr)} ({formatPct(slot.day_change_pct)})
+                    </div>
+                    <div className="tabular-mono text-[var(--text-muted)]">
+                      Prev {formatInr(slot.prev_close ?? analysis.prev_close)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[var(--text-muted)]">Total Unrealized</div>
                     <div
                       className={`tabular-mono font-semibold ${
                         slot.pnl_pct >= 0

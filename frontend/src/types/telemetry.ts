@@ -23,8 +23,10 @@ export interface PortfolioSlot {
   expiry_bar: number;
   volatility_20d: number;
   ltp: number | null;
+  prev_close?: number | null;
   pnl_pct: number;
   day_change_pct: number;
+  day_pnl?: number;
 }
 
 export interface PriceBar {
@@ -131,6 +133,8 @@ export interface AccountBundle {
   };
   portfolio_value: number;
   cash_balance: number;
+  day_pnl?: number;
+  day_pnl_pct?: number;
   slots: PortfolioSlot[];
   symbol_charts: Record<string, PriceBar[]>;
   quarantine: Record<string, number>;
@@ -166,6 +170,7 @@ export interface FeaturePoint {
 export interface FeatureMetric {
   key: string;
   label: string;
+  subtitle?: string;
   group?: string;
   format: 'pct' | 'num' | 'z' | 'inr' | 'x' | 'bps' | string;
   latest: number | null;

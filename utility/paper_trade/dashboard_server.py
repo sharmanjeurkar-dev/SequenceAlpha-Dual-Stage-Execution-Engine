@@ -452,12 +452,23 @@ def _get_symbol_parquet_metrics(symbol: str, entry_date: str = None, entry_price
         return cached["metrics"]
 
     fp = os.path.join(HIST_DATA_DIR, _safe_parquet_name(symbol))
+    if not os.path.exists(fp):
+        if symbol.endswith("-BE"):
+            alt_fp = os.path.join(HIST_DATA_DIR, _safe_parquet_name(symbol[:-3] + "-EQ"))
+            if os.path.exists(alt_fp):
+                fp = alt_fp
+        elif symbol.endswith("-EQ"):
+            alt_fp = os.path.join(HIST_DATA_DIR, _safe_parquet_name(symbol[:-3] + "-BE"))
+            if os.path.exists(alt_fp):
+                fp = alt_fp
+
     metrics = {
         "latest_close": entry_price,
         "prev_close": entry_price,
         "open_last": entry_price,
         "peak_high": entry_price,
         "day_chg_pct": 0.0,
+        "last_date": "",
     }
     if os.path.exists(fp):
         try:
@@ -467,6 +478,7 @@ def _get_symbol_parquet_metrics(symbol: str, entry_date: str = None, entry_price
                 c_last = float(df["Close"].iloc[-1])
                 c_prev = float(df["Close"].iloc[-2]) if len(df) >= 2 else c_last
                 o_last = float(df["Open"].iloc[-1])
+                last_dt_str = df.index[-1].strftime("%Y-%m-%d")
                 if entry_date:
                     sub = df[df.index >= pd.Timestamp(entry_date)]
                     h_since = float(sub["High"].max()) if not sub.empty else float(df["High"].iloc[-1])
@@ -479,6 +491,7 @@ def _get_symbol_parquet_metrics(symbol: str, entry_date: str = None, entry_price
                     "open_last": round(o_last, 2),
                     "peak_high": round(max(h_since, c_last, entry_price), 2),
                     "day_chg_pct": round(day_chg, 2),
+                    "last_date": last_dt_str,
                 }
         except Exception as e:
             print(f"Error reading parquet metrics for {symbol}: {e}")
@@ -537,6 +550,8 @@ def enrich_portfolio_state(state: dict) -> dict:
     state["live_quotes"] = live_quotes
 
     invested_val = 0.0
+    open_day_pnl = 0.0
+    today_str = now_dt.strftime("%Y-%m-%d")
     for s in state["slots"]:
         if not isinstance(s, dict):
             continue
@@ -544,6 +559,7 @@ def enrich_portfolio_state(state: dict) -> dict:
         if not sym:
             s["pnl_pct"] = 0.0
             s["day_change_pct"] = 0.0
+            s["day_pnl"] = 0.0
             continue
         entry_px = float(s.get("entry_price") or 0.0)
         if entry_px <= 0:
@@ -551,9 +567,7 @@ def enrich_portfolio_state(state: dict) -> dict:
 
         m = _get_symbol_parquet_metrics(sym, s.get("entry_date"), entry_px)
         q_bar = live_quotes.get(sym, {})
-        raw_ltp = float(q_bar.get("ltp") or s.get("ltp") or 0.0)
-
-        raw_ltp = float(q_bar.get("ltp") or s.get("ltp") or entry_px)
+        raw_ltp = float(q_bar.get("ltp") or s.get("ltp") or m.get("latest_close") or entry_px)
         ltp = raw_ltp if raw_ltp > 0 else entry_px
 
         peak_px = max(
@@ -564,19 +578,43 @@ def enrich_portfolio_state(state: dict) -> dict:
         )
         peak_gain = (peak_px - entry_px) / entry_px if entry_px > 0 else 0.0
         pnl_pct = ((ltp - entry_px) / entry_px * 100.0) if entry_px > 0 else 0.0
-        day_chg = float(q_bar.get("chp") or m.get("day_chg_pct", 0.0))
+
+        # Determine prior session close reference for accurate Day P&L (INR & %)
+        shares = float(s.get("current_shares") or 0)
+        if str(s.get("entry_date") or "") == today_str:
+            day_ref_px = entry_px
+        elif float(q_bar.get("prev_close_price") or 0) > 0:
+            day_ref_px = float(q_bar["prev_close_price"])
+        elif m.get("last_date") and str(m["last_date"]) < today_str and float(m.get("latest_close") or 0) > 0:
+            day_ref_px = float(m["latest_close"])
+        elif float(m.get("prev_close") or 0) > 0:
+            day_ref_px = float(m["prev_close"])
+        else:
+            day_ref_px = entry_px
+
+        slot_day_pnl = (ltp - day_ref_px) * shares
+        if q_bar.get("chp") is not None and abs(float(q_bar.get("chp") or 0)) >= 0.01 and str(s.get("entry_date") or "") != today_str:
+            day_chg = float(q_bar["chp"])
+        elif day_ref_px > 0:
+            day_chg = (ltp - day_ref_px) / day_ref_px * 100.0
+        else:
+            day_chg = float(m.get("day_chg_pct", 0.0))
 
         s["ltp"] = round(ltp, 2)
+        s["prev_close"] = round(day_ref_px, 2)
         s["peak_price"] = round(peak_px, 2)
         s["peak_gain"] = round(peak_gain, 4)
         s["pnl_pct"] = round(pnl_pct, 2)
         s["day_change_pct"] = round(day_chg, 2)
+        s["day_pnl"] = round(slot_day_pnl, 2)
 
-        invested_val += float(s.get("current_shares") or 0) * s["ltp"]
+        invested_val += shares * s["ltp"]
+        open_day_pnl += slot_day_pnl
 
     cash_bal = float(state.get("cash_balance") or 0.0)
     if invested_val > 0:
         state["portfolio_value"] = round(cash_bal + invested_val, 2)
+    state["open_day_pnl"] = round(open_day_pnl, 2)
 
     try:
         from utility.paper_trade.macro_regime import evaluate_live_macro_regime
@@ -819,20 +857,38 @@ def build_account_bundle(acc_id: int) -> dict:
         gating_name = "Option A Gate + Skew >= 1.25 + p50 > 0.0"
 
     state = load_json_safe(s_file)
+    daily_sum = load_daily_summary(d_file)
+    orders_recent = load_recent_orders(limit=80, filepath=o_file)
+    trades_recent = load_recent_trades(limit=80, filepath=t_file)
+
+    pv_now = float(state.get("portfolio_value", 1000000.0))
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    closed_today_pnl = sum(
+        float(t.get("net_pnl") or 0.0)
+        for t in trades_recent
+        if str(t.get("exit_date") or "") == today_str
+    )
+    open_day_pnl = float(state.get("open_day_pnl") or 0.0)
+    total_day_pnl = round(open_day_pnl + closed_today_pnl, 2)
+    prev_pv = pv_now - total_day_pnl
+    day_pnl_pct = round((total_day_pnl / prev_pv * 100.0) if prev_pv > 0 else 0.0, 2)
+
     return {
         "account_id": acc_id,
         "title": title,
         "model_name": model_name,
         "gating_name": gating_name,
         "portfolio": state,
-        "portfolio_value": state.get("portfolio_value", 1000000.0),
+        "portfolio_value": pv_now,
         "cash_balance": state.get("cash_balance", 1000000.0),
+        "day_pnl": total_day_pnl,
+        "day_pnl_pct": day_pnl_pct,
         "slots": state.get("slots", []),
         "symbol_charts": load_active_symbol_charts(state),
         "quarantine": state.get("quarantine", {}),
-        "daily_summary": load_daily_summary(d_file),
-        "orders": load_recent_orders(limit=50, filepath=o_file),
-        "trades": load_recent_trades(limit=50, filepath=t_file),
+        "daily_summary": daily_sum,
+        "orders": orders_recent,
+        "trades": trades_recent,
         "equity_curve": load_equity_curve(eq_file),
         "tft_candidates": load_live_tft_candidates(acc_id, limit=10),
     }

@@ -50,38 +50,201 @@ from premarket_intraday_features import load_data as load_intraday_parquet
 from utility.paper_trade.macro_regime import evaluate_live_macro_regime
 
 # Canonical 22 model training features (matches Executables/model_execute.py)
+# Human-readable financial names explicitly distinguishing Return Volatility vs Trading Volume
 CANONICAL_FEATURES_META: list[dict[str, str]] = [
-    {"key": "Returns_5D", "label": "5D Return", "group": "Momentum & Trend", "format": "pct"},
-    {"key": "Intraday_Return", "label": "Daily Session Return", "group": "Momentum & Trend", "format": "pct"},
-    {"key": "EMA-Cross-Spread", "label": "EMA 9/21 Spread", "group": "Momentum & Trend", "format": "pct"},
-    {"key": "Long-Term-Momentum-ratio", "label": "Close / SMA 200", "group": "Momentum & Trend", "format": "num"},
-    {"key": "relative_strength_60d", "label": "60D Relative Strength vs Nifty", "group": "Momentum & Trend", "format": "pct"},
-    {"key": "RSI-close-score", "label": "RSI (14)", "group": "Momentum & Trend", "format": "num"},
-    {"key": "ATR-Ratio", "label": "ATR 14/50 Ratio", "group": "Volatility & Range", "format": "num"},
-    {"key": "Volatility-Contraction", "label": "Vol Contraction (20D vs 100D)", "group": "Volatility & Range", "format": "pct"},
-    {"key": "Intraday_Spread", "label": "Daily High-Low Spread", "group": "Volatility & Range", "format": "pct"},
-    {"key": "Intraday_Spread_Zscore", "label": "Spread Z-Score (20D)", "group": "Volatility & Range", "format": "z"},
-    {"key": "Vol_Percentile_Rank", "label": "Cross-Sectional Vol Rank", "group": "Volatility & Range", "format": "pct"},
-    {"key": "Volume-dry-up-ratio", "label": "Volume Dry-Up (5D / 50D)", "group": "Volume & Structure", "format": "num"},
-    {"key": "Close-High-distance-20D", "label": "Distance from 20D High", "group": "Volume & Structure", "format": "pct"},
-    {"key": "Volume-High-distance-20D", "label": "Volume vs 20D Peak", "group": "Volume & Structure", "format": "pct"},
-    {"key": "Pct_52W_High", "label": "Distance from 52W High", "group": "Volume & Structure", "format": "pct"},
-    {"key": "Beta_60D", "label": "60D Beta vs Nifty 50", "group": "Cross-Market & Macro", "format": "num"},
-    {"key": "Beta_Nasdaq_60D", "label": "60D Beta vs NASDAQ 100", "group": "Cross-Market & Macro", "format": "num"},
-    {"key": "Macro_Nifty_Trend_200D", "label": "Nifty 50 Distance vs 200D SMA", "group": "Cross-Market & Macro", "format": "pct"},
-    {"key": "Macro_Nifty_Vol_20D", "label": "Nifty 50 20D Annualized Vol", "group": "Cross-Market & Macro", "format": "pct"},
-    {"key": "Market_Breadth_SMA50", "label": "Universe Breadth (> 50D SMA)", "group": "Cross-Market & Macro", "format": "pct"},
-    {"key": "Macro_Nasdaq_Mom_5D", "label": "NASDAQ 100 5D Vol-Adj Momentum", "group": "Cross-Market & Macro", "format": "z"},
-    {"key": "Macro_Nasdaq_Nifty_Spread_20D", "label": "20D NASDAQ minus Nifty Spread", "group": "Cross-Market & Macro", "format": "pct"},
+    {
+        "key": "Returns_5D",
+        "label": "5-Day Price Return",
+        "subtitle": "Trailing 5-session close-to-close return",
+        "group": "Momentum & Trend",
+        "format": "pct",
+    },
+    {
+        "key": "Intraday_Return",
+        "label": "Daily Open-to-Close Return",
+        "subtitle": "Single-session open-to-close price change",
+        "group": "Momentum & Trend",
+        "format": "pct",
+    },
+    {
+        "key": "EMA-Cross-Spread",
+        "label": "EMA 9 vs EMA 21 Trend Spread",
+        "subtitle": "Short-term exponential moving average divergence",
+        "group": "Momentum & Trend",
+        "format": "pct",
+    },
+    {
+        "key": "Long-Term-Momentum-ratio",
+        "label": "Price to 200-Day SMA Ratio",
+        "subtitle": "Long-term trend position relative to 200-day average",
+        "group": "Momentum & Trend",
+        "format": "num",
+    },
+    {
+        "key": "relative_strength_60d",
+        "label": "60-Day Relative Strength vs Nifty 50",
+        "subtitle": "60-session excess return over Nifty 50 benchmark",
+        "group": "Momentum & Trend",
+        "format": "pct",
+    },
+    {
+        "key": "RSI-close-score",
+        "label": "Relative Strength Index (14-Day RSI)",
+        "subtitle": "14-day price momentum oscillator (0 to 100)",
+        "group": "Momentum & Trend",
+        "format": "num",
+    },
+    {
+        "key": "ATR-Ratio",
+        "label": "ATR Compression Ratio (14D / 50D)",
+        "subtitle": "14-day vs 50-day Average True Range volatility ratio",
+        "group": "Volatility & Range",
+        "format": "num",
+    },
+    {
+        "key": "Volatility-Contraction",
+        "label": "Price Volatility Contraction (20D vs 100D)",
+        "subtitle": "20-day vs 100-day close standard deviation change",
+        "group": "Volatility & Range",
+        "format": "pct",
+    },
+    {
+        "key": "Intraday_Spread",
+        "label": "Daily High-Low Price Range",
+        "subtitle": "Session high-minus-low price span as % of close",
+        "group": "Volatility & Range",
+        "format": "pct",
+    },
+    {
+        "key": "Intraday_Spread_Zscore",
+        "label": "Daily Price Range Z-Score (20-Day)",
+        "subtitle": "Standardized deviation of daily high-low range",
+        "group": "Volatility & Range",
+        "format": "z",
+    },
+    {
+        "key": "Vol_Percentile_Rank",
+        "label": "Cross-Sectional Return Volatility Rank",
+        "subtitle": "Universe percentile of 25-day return volatility",
+        "group": "Volatility & Range",
+        "format": "pct",
+    },
+    {
+        "key": "Volume-dry-up-ratio",
+        "label": "Trading Volume Dry-Up Ratio (5D / 50D)",
+        "subtitle": "5-day average share volume vs 50-day share volume",
+        "group": "Volume & Structure",
+        "format": "num",
+    },
+    {
+        "key": "Close-High-distance-20D",
+        "label": "Drawdown from 20-Day High",
+        "subtitle": "Percentage distance below trailing 20-day peak close",
+        "group": "Volume & Structure",
+        "format": "pct",
+    },
+    {
+        "key": "Volume-High-distance-20D",
+        "label": "Trading Volume vs 20-Day Peak Volume",
+        "subtitle": "Daily share volume distance from 20-day maximum volume",
+        "group": "Volume & Structure",
+        "format": "pct",
+    },
+    {
+        "key": "Pct_52W_High",
+        "label": "Drawdown from 52-Week High",
+        "subtitle": "Percentage distance below trailing 252-day high",
+        "group": "Volume & Structure",
+        "format": "pct",
+    },
+    {
+        "key": "Beta_60D",
+        "label": "60-Day Beta to Nifty 50",
+        "subtitle": "Rolling 60-day return sensitivity to Nifty 50",
+        "group": "Cross-Market & Macro",
+        "format": "num",
+    },
+    {
+        "key": "Beta_Nasdaq_60D",
+        "label": "60-Day Beta to NASDAQ 100",
+        "subtitle": "Rolling 60-day return sensitivity to NASDAQ 100",
+        "group": "Cross-Market & Macro",
+        "format": "num",
+    },
+    {
+        "key": "Macro_Nifty_Trend_200D",
+        "label": "Nifty 50 Trend vs 200-Day SMA",
+        "subtitle": "Domestic benchmark distance from 200-day average",
+        "group": "Cross-Market & Macro",
+        "format": "pct",
+    },
+    {
+        "key": "Macro_Nifty_Vol_20D",
+        "label": "Nifty 50 Annualized Volatility (20-Day)",
+        "subtitle": "20-day annualized return volatility of Nifty 50",
+        "group": "Cross-Market & Macro",
+        "format": "pct",
+    },
+    {
+        "key": "Market_Breadth_SMA50",
+        "label": "Universe Market Breadth (> 50-Day SMA)",
+        "subtitle": "Percentage of NSE stocks trading above 50-day average",
+        "group": "Cross-Market & Macro",
+        "format": "pct",
+    },
+    {
+        "key": "Macro_Nasdaq_Mom_5D",
+        "label": "NASDAQ 100 Risk-Adjusted Momentum (5-Day)",
+        "subtitle": "5-day NASDAQ return scaled by 60-day return volatility",
+        "group": "Cross-Market & Macro",
+        "format": "z",
+    },
+    {
+        "key": "Macro_Nasdaq_Nifty_Spread_20D",
+        "label": "20-Day NASDAQ 100 vs Nifty 50 Return Spread",
+        "subtitle": "20-day global vs domestic benchmark return differential",
+        "group": "Cross-Market & Macro",
+        "format": "pct",
+    },
 ]
 
 INTRADAY_FEATURES_META: list[dict[str, str]] = [
-    {"key": "vwap", "label": "Intraday VWAP", "format": "inr"},
-    {"key": "vwap_dev", "label": "VWAP Deviation", "format": "pct"},
-    {"key": "vol_surge_ratio", "label": "5m Slot RVOL", "format": "x"},
-    {"key": "cum_vol_surge_ratio", "label": "Cumulative Morning RVOL", "format": "x"},
-    {"key": "blended_drift_5m", "label": "Blended 5m Drift (bps)", "format": "bps"},
-    {"key": "vol_5m", "label": "5m Realized Volatility", "format": "pct"},
+    {
+        "key": "vwap",
+        "label": "Intraday Volume-Weighted Average Price",
+        "subtitle": "Cumulative session rupee turnover divided by share volume",
+        "format": "inr",
+    },
+    {
+        "key": "vwap_dev",
+        "label": "Price Deviation from Intraday VWAP",
+        "subtitle": "Percentage distance of current price from session VWAP",
+        "format": "pct",
+    },
+    {
+        "key": "vol_surge_ratio",
+        "label": "5-Minute Relative Trading Volume",
+        "subtitle": "Current 5-min bar share volume vs 20-day slot average",
+        "format": "x",
+    },
+    {
+        "key": "cum_vol_surge_ratio",
+        "label": "Cumulative Session Relative Trading Volume",
+        "subtitle": "Cumulative morning share volume vs 20-day time-of-day mean",
+        "format": "x",
+    },
+    {
+        "key": "blended_drift_5m",
+        "label": "Blended Expected Price Drift (5-Min)",
+        "subtitle": "Daily TFT median alpha fused with live 5-min momentum",
+        "format": "bps",
+    },
+    {
+        "key": "vol_5m",
+        "label": "Intraday Realized Return Volatility (5-Min)",
+        "subtitle": "Rolling 5-minute log-return standard deviation",
+        "format": "pct",
+    },
 ]
 
 _universe_cache: dict[str, Any] = {"ts": 0.0, "items": [], "vol_dist": [], "breadth_series": {}}
@@ -437,6 +600,7 @@ def _compute_daily_features_and_gates(
         features_list.append({
             "key": k,
             "label": meta["label"],
+            "subtitle": meta.get("subtitle", ""),
             "group": meta["group"],
             "format": meta["format"],
             "latest": latest_v,
@@ -613,6 +777,7 @@ def _compute_intraday_and_mc(
                         intra_feats.append({
                             "key": k,
                             "label": meta["label"],
+                            "subtitle": meta.get("subtitle", ""),
                             "format": meta["format"],
                             "latest": pts[-1]["value"] if pts else None,
                             "series": pts,
@@ -1001,9 +1166,33 @@ def build_action_logs_and_diagnostics(
     """
     events: list[dict[str, Any]] = []
 
+    def _load_full_order_timestamps(acc_label: str) -> dict[str, list[str]]:
+        """Maps symbol -> sorted list of real execution ISO timestamps for non-BUY exit orders."""
+        csv_name = (
+            "paper_orders_log_account_2_10y.csv"
+            if acc_label == "10Y"
+            else "paper_orders_log_account_1_5y.csv"
+        )
+        fp = os.path.join(BASE_DIR, csv_name)
+        out_map: dict[str, list[str]] = {}
+        if os.path.isfile(fp):
+            try:
+                odf = pd.read_csv(fp)
+                for _, r in odf.iterrows():
+                    act_s = str(r.get("action", "")).upper()
+                    sym_s = str(r.get("symbol", "")).strip()
+                    ts_s = str(r.get("timestamp", "")).strip()
+                    if sym_s and ts_s and "BUY" not in act_s:
+                        out_map.setdefault(sym_s, []).append(ts_s)
+            except Exception:
+                pass
+        return out_map
+
     def _ingest_account_events(bundle: dict[str, Any], acc_label: str):
+        exit_ts_map = _load_full_order_timestamps(acc_label)
+
         for idx_o, o in enumerate(bundle.get("orders", [])):
-            ts = str(o.get("timestamp", ""))
+            ts = str(o.get("timestamp", "")).strip()
             sym = str(o.get("symbol", ""))
             act = str(o.get("action", "ORDER"))
             sh = o.get("shares", 0)
@@ -1020,6 +1209,7 @@ def build_action_logs_and_diagnostics(
                 "summary": f"{act}: {sh} sh @ ₹{px}",
                 "detail": reason,
                 "payload": {
+                    "execution_timestamp": ts,
                     "order_id": o.get("order_id"),
                     "turnover_inr": o.get("turnover"),
                     "commission_inr": comm,
@@ -1028,21 +1218,28 @@ def build_action_logs_and_diagnostics(
             })
 
         for idx_t, t in enumerate(bundle.get("trades", [])):
-            ex_dt = str(t.get("exit_date", ""))
-            sym = str(t.get("symbol", ""))
+            ex_dt = str(t.get("exit_date", "")).strip()
+            sym = str(t.get("symbol", "")).strip()
             net_pnl = t.get("net_pnl", 0)
             net_ret = t.get("net_return_pct", 0)
             outcome = str(t.get("outcome", ""))
             ex_reason = str(t.get("exit_reason", ""))
+
+            # Match exact execution date & time from orders log on that exit_date
+            cand_ts = [ts for ts in exit_ts_map.get(sym, []) if ts.startswith(ex_dt)]
+            exec_ts = cand_ts[-1] if cand_ts else ex_dt
+
             events.append({
                 "id": f"trd-{acc_label}-{idx_t}-{t.get('trade_id', sym + ex_dt)}",
-                "timestamp": f"{ex_dt}T15:15:00" if len(ex_dt) == 10 else ex_dt,
+                "timestamp": exec_ts,
                 "account": acc_label,
                 "category": "EXIT",
                 "symbol": sym,
                 "summary": f"Closed {sym} ({outcome}: ₹{float(net_pnl):+,.2f} / {float(net_ret):+.2f}%)",
                 "detail": ex_reason,
                 "payload": {
+                    "entry_date": t.get("entry_date"),
+                    "exit_execution_time": exec_ts,
                     "holding_days": t.get("holding_days"),
                     "entry_price": t.get("entry_price"),
                     "exit_price": t.get("exit_price"),
@@ -1054,48 +1251,71 @@ def build_action_logs_and_diagnostics(
 
         q_map = bundle.get("quarantine", {}) or {}
         if isinstance(q_map, dict):
-            upd_ts = str(bundle.get("portfolio", {}).get("last_updated", ""))
             for q_sym, q_bars in q_map.items():
+                # Use the true historical stop-loss / exit execution timestamp, never current time
+                sym_exits = exit_ts_map.get(q_sym, [])
+                if sym_exits:
+                    quar_ts = sym_exits[-1]
+                else:
+                    matching_tr = next(
+                        (tr for tr in bundle.get("trades", []) if str(tr.get("symbol", "")) == q_sym),
+                        None,
+                    )
+                    quar_ts = str(matching_tr.get("exit_date", "")) if matching_tr else "Prior Session Exit"
                 events.append({
                     "id": f"quar-{acc_label}-{q_sym}",
-                    "timestamp": upd_ts,
+                    "timestamp": quar_ts,
                     "account": acc_label,
                     "category": "GATE",
                     "symbol": q_sym,
-                    "summary": f"Quarantine active ({q_bars} bars remaining)",
-                    "detail": "Excluded from fresh cohort entry following stop-loss / Day-5 loss exit.",
-                    "payload": {"remaining_bars": q_bars},
+                    "summary": f"Quarantine triggered on exit ({q_bars} bars remaining)",
+                    "detail": "Excluded from fresh cohort entry following stop-loss or Day-5 loss exit.",
+                    "payload": {
+                        "triggered_at": quar_ts,
+                        "remaining_bars": q_bars,
+                    },
                 })
 
     _ingest_account_events(acc1_bundle, "5Y")
     _ingest_account_events(acc2_bundle, "10Y")
 
-    # Operational log file tails (fyers_auth.log & live_data.log)
-    log_sources = [
-        ("SYSTEM", os.path.join(BASE_DIR, "automation", "fyers_auth.log")),
-        ("STREAM", os.path.join(BASE_DIR, "live_data.log")),
-    ]
-    for cat, lpath in log_sources:
-        if os.path.isfile(lpath):
-            try:
-                with open(lpath, "r", errors="replace") as lf:
-                    lines = [ln.strip() for ln in lf.readlines() if ln.strip()][-12:]
-                mtime_iso = datetime.fromtimestamp(os.path.getmtime(lpath)).isoformat()
-                for idx_l, ln in enumerate(lines):
-                    events.append({
-                        "id": f"log-{cat}-{idx_l}",
-                        "timestamp": mtime_iso,
-                        "account": "SYS",
-                        "category": cat,
-                        "symbol": "",
-                        "summary": ln[:140],
-                        "detail": f"Source: {os.path.relpath(lpath, BASE_DIR)}",
-                        "payload": {"raw": ln},
-                    })
-            except Exception:
-                pass
+    # Operational log lines: only ingest lines carrying an explicit execution date/time stamp
+    import re
+    iso_dt_re = re.compile(r"(\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2})")
+    bracket_time_re = re.compile(r"^\[(\d{2}:\d{2}:\d{2})\].*signal date=(\d{4}-\d{2}-\d{2})")
 
-    events.sort(key=lambda e: str(e.get("timestamp", "")), reverse=True)
+    lpath = os.path.join(BASE_DIR, "live_data.log")
+    if os.path.isfile(lpath):
+        try:
+            with open(lpath, "r", errors="replace") as lf:
+                lines = [ln.strip() for ln in lf.readlines() if ln.strip()][-40:]
+            for idx_l, ln in enumerate(lines):
+                m_iso = iso_dt_re.search(ln)
+                m_brk = bracket_time_re.search(ln)
+                if m_iso:
+                    parsed_ts = m_iso.group(1).replace(" ", "T")
+                elif m_brk:
+                    parsed_ts = f"{m_brk.group(2)}T{m_brk.group(1)}"
+                else:
+                    continue
+                events.append({
+                    "id": f"log-STREAM-{idx_l}",
+                    "timestamp": parsed_ts,
+                    "account": "SYS",
+                    "category": "STREAM",
+                    "symbol": "",
+                    "summary": ln[:140],
+                    "detail": "Source: live_data.log",
+                    "payload": {"execution_timestamp": parsed_ts, "raw": ln},
+                })
+        except Exception:
+            pass
+
+    def _sort_key(ev: dict[str, Any]) -> str:
+        ts = str(ev.get("timestamp", ""))
+        return ts if (len(ts) >= 10 and ts[:4].isdigit()) else "0000-00-00"
+
+    events.sort(key=_sort_key, reverse=True)
 
     # System Health & Macro Regime Diagnostics
     token_path = os.path.join(BASE_DIR, "Data", "broker_data", "access_token.env")

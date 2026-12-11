@@ -62,6 +62,8 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
           deployed: 0,
           cashPct: 0,
           deployedPct: 0,
+          dayPnl: 0,
+          dayPnlPct: 0,
           unrealizedPnl: 0,
           unrealizedPct: 0,
           realizedPnl: 0,
@@ -74,14 +76,30 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
       const active = slots.filter((s) => Boolean(s.symbol));
       let costBasis = 0;
       let marketVal = 0;
+      let computedSlotDayPnl = 0;
       active.forEach((s) => {
         const ep = s.entry_price || 0;
         const lp = s.ltp || ep;
         costBasis += ep * s.current_shares;
         marketVal += lp * s.current_shares;
+        if (typeof s.day_pnl === 'number') {
+          computedSlotDayPnl += s.day_pnl;
+        } else if (s.day_change_pct) {
+          const prevPx = lp / (1 + s.day_change_pct / 100);
+          computedSlotDayPnl += (lp - prevPx) * s.current_shares;
+        }
       });
       const cash = bundle.cash_balance || 0;
       const pv = bundle.portfolio_value || cash + marketVal;
+      const dayPnl =
+        typeof bundle.day_pnl === 'number' ? bundle.day_pnl : computedSlotDayPnl;
+      const prevPv = pv - dayPnl;
+      const dayPnlPct =
+        typeof bundle.day_pnl_pct === 'number'
+          ? bundle.day_pnl_pct
+          : prevPv > 0
+          ? (dayPnl / prevPv) * 100
+          : 0;
       const unrealizedPnl = marketVal - costBasis;
       const unrealizedPct = costBasis > 0 ? (unrealizedPnl / costBasis) * 100 : 0;
       const realizedPnl = (bundle.trades || []).reduce(
@@ -98,6 +116,8 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
         deployed: marketVal,
         cashPct,
         deployedPct,
+        dayPnl,
+        dayPnlPct,
         unrealizedPnl,
         unrealizedPct,
         realizedPnl,
@@ -178,11 +198,23 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
                 <div>
                   <div className="text-[var(--text-muted)]">Portfolio Value</div>
                   <div className="tabular-mono text-sm font-semibold mt-0.5">
                     {formatInr(m.pv)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--text-muted)]">Day P&amp;L</div>
+                  <div
+                    className={`tabular-mono text-sm font-semibold mt-0.5 ${
+                      m.dayPnl >= 0
+                        ? 'text-[var(--status-success)]'
+                        : 'text-[var(--status-error)]'
+                    }`}
+                  >
+                    {formatSignedInr(m.dayPnl)} ({formatPct(m.dayPnlPct)})
                   </div>
                 </div>
                 <div>
@@ -258,7 +290,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
       ) : (
         /* Single Account Primary Metrics & Allocation Strip */
         <section aria-label="Portfolio performance summary" className="surface-card p-5 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
             <div>
               <div className="text-xs text-[var(--text-muted)]">Portfolio Value</div>
               <div className="tabular-mono text-xl font-semibold text-[var(--text-primary)] mt-0.5">
@@ -272,6 +304,28 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                 }`}
               >
                 {formatPct(metrics.active.netRetPct)} net forward return
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-[var(--text-muted)]">Day P&amp;L</div>
+              <div
+                className={`tabular-mono text-xl font-semibold mt-0.5 ${
+                  metrics.active.dayPnl >= 0
+                    ? 'text-[var(--status-success)]'
+                    : 'text-[var(--status-error)]'
+                }`}
+              >
+                {formatSignedInr(metrics.active.dayPnl)}
+              </div>
+              <div
+                className={`tabular-mono text-xs font-medium ${
+                  metrics.active.dayPnlPct >= 0
+                    ? 'text-[var(--status-success)]'
+                    : 'text-[var(--status-error)]'
+                }`}
+              >
+                {formatPct(metrics.active.dayPnlPct)} vs prior close
               </div>
             </div>
 
@@ -376,9 +430,10 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                     <th className="py-2.5 px-3 font-medium text-right">Qty</th>
                     <th className="py-2.5 px-3 font-medium text-right">Avg Entry</th>
                     <th className="py-2.5 px-3 font-medium text-right">LTP</th>
+                    <th className="py-2.5 px-3 font-medium text-right">Day P&amp;L</th>
                     <th className="py-2.5 px-3 font-medium text-right">Stop / T1</th>
                     <th className="py-2.5 px-3 font-medium text-right">Bar</th>
-                    <th className="py-2.5 px-4 font-medium text-right">P&amp;L</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Total P&amp;L</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -387,6 +442,12 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                     const ep = slot.entry_price || 0;
                     const lp = slot.ltp || ep;
                     const pnlInr = (lp - ep) * slot.current_shares;
+                    const slotDayPnl =
+                      typeof slot.day_pnl === 'number'
+                        ? slot.day_pnl
+                        : slot.day_change_pct
+                        ? (lp - lp / (1 + slot.day_change_pct / 100)) * slot.current_shares
+                        : 0;
                     // Progress between -4.5% stop and +6.0% Target 1
                     const progressPct = Math.max(
                       0,
@@ -421,6 +482,26 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                         <td className="py-3 px-3 text-right tabular-mono">{formatInr(ep)}</td>
                         <td className="py-3 px-3 text-right tabular-mono font-medium">
                           {formatInr(lp)}
+                        </td>
+                        <td className="py-3 px-3 text-right tabular-mono">
+                          <div
+                            className={`font-medium ${
+                              slotDayPnl >= 0
+                                ? 'text-[var(--status-success)]'
+                                : 'text-[var(--status-error)]'
+                            }`}
+                          >
+                            {formatSignedInr(slotDayPnl)}
+                          </div>
+                          <div
+                            className={
+                              slot.day_change_pct >= 0
+                                ? 'text-[var(--status-success)]'
+                                : 'text-[var(--status-error)]'
+                            }
+                          >
+                            {formatPct(slot.day_change_pct)}
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-right tabular-mono">
                           <div className="text-[var(--status-error)]">

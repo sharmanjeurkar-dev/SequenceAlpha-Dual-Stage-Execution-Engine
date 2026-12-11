@@ -136,6 +136,8 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
     }
 
     // Tag exact K CVaR tail paths matching monte_carlo.py
+    // Also mark evenly stratified quantile trajectories (110 standard + 44 CVaR)
+    // so concrete, crisp trajectory lines remain clearly visible on top of the 10k density envelope.
     const indices = Array.from({ length: N }, (_, idx) => idx);
     if (selectedMode === 'entry') {
       // Top K upside path minimums (sort descending)
@@ -144,8 +146,24 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
       // Bottom K downside terminal prices (sort ascending)
       indices.sort((a, b) => paths[a].metric - paths[b].metric);
     }
+    const concreteCvarSet = new Set<number>();
+    const concreteStdSet = new Set<number>();
+    const cvarStride = Math.max(1, Math.floor(K / 44));
+    const stdCount = Math.max(1, N - K);
+    const stdStride = Math.max(1, Math.floor(stdCount / 110));
+
     for (let j = 0; j < K; j++) {
-      paths[indices[j]].isCvar = true;
+      const pIdx = indices[j];
+      paths[pIdx].isCvar = true;
+      if (j % cvarStride === 0) {
+        concreteCvarSet.add(pIdx);
+      }
+    }
+    for (let j = K; j < N; j++) {
+      const pIdx = indices[j];
+      if ((j - K) % stdStride === 0) {
+        concreteStdSet.add(pIdx);
+      }
     }
 
     // Tight, accommodated Y-axis bounds (1st to 99th percentile + thresholds) so paths don't spread wildly
@@ -248,8 +266,22 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // Highlighted chosen / validated path out of the 10,000 simulations
+      // Highlighted chosen / validated path out of the 10,000 simulations (white halo + bold green stroke)
       const chosen = paths[chosenPathIdx];
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let s = 0; s <= steps; s++) {
+        const x = xOf(s);
+        const y = yOf(chosen.points[s]);
+        if (s === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = 4.2;
+      ctx.stroke();
+
       ctx.beginPath();
       for (let s = 0; s <= steps; s++) {
         const x = xOf(s);
@@ -258,8 +290,9 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
         else ctx.lineTo(x, y);
       }
       ctx.strokeStyle = '#1E7E48';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.6;
       ctx.stroke();
+      ctx.restore();
 
       // Realized market trajectory overlay if available
       if (activeMc.realized_path && activeMc.realized_path.length >= 2) {
@@ -303,32 +336,59 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
     const renderBatch = () => {
       const end = Math.min(N, cursor + BATCH_SIZE);
 
-      // Draw standard background paths in this batch
+      // 1. Subtle 10k manifold wash for non-highlighted paths in this batch
       ctx.beginPath();
       for (let i = cursor; i < end; i++) {
-        if (paths[i].isCvar) continue;
+        if (paths[i].isCvar || concreteStdSet.has(i)) continue;
         const pts = paths[i].points;
         ctx.moveTo(xOf(0), yOf(pts[0]));
         for (let s = 1; s <= steps; s++) {
           ctx.lineTo(xOf(s), yOf(pts[s]));
         }
       }
-      ctx.strokeStyle = 'rgba(138, 136, 130, 0.022)';
+      ctx.strokeStyle = 'rgba(138, 136, 130, 0.015)';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+
+      ctx.beginPath();
+      for (let i = cursor; i < end; i++) {
+        if (!paths[i].isCvar || concreteCvarSet.has(i)) continue;
+        const pts = paths[i].points;
+        ctx.moveTo(xOf(0), yOf(pts[0]));
+        for (let s = 1; s <= steps; s++) {
+          ctx.lineTo(xOf(s), yOf(pts[s]));
+        }
+      }
+      ctx.strokeStyle = 'rgba(217, 78, 40, 0.025)';
       ctx.lineWidth = 0.75;
       ctx.stroke();
 
-      // Draw CVaR tail paths in this batch
+      // 2. Concrete, clearly visible stratified standard MC path lines in this batch
       ctx.beginPath();
       for (let i = cursor; i < end; i++) {
-        if (!paths[i].isCvar) continue;
+        if (!concreteStdSet.has(i)) continue;
         const pts = paths[i].points;
         ctx.moveTo(xOf(0), yOf(pts[0]));
         for (let s = 1; s <= steps; s++) {
           ctx.lineTo(xOf(s), yOf(pts[s]));
         }
       }
-      ctx.strokeStyle = 'rgba(217, 78, 40, 0.045)';
-      ctx.lineWidth = 0.85;
+      ctx.strokeStyle = 'rgba(87, 86, 82, 0.36)';
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+
+      // 3. Concrete, clearly visible stratified CVaR tail path lines in this batch
+      ctx.beginPath();
+      for (let i = cursor; i < end; i++) {
+        if (!concreteCvarSet.has(i)) continue;
+        const pts = paths[i].points;
+        ctx.moveTo(xOf(0), yOf(pts[0]));
+        for (let s = 1; s <= steps; s++) {
+          ctx.lineTo(xOf(s), yOf(pts[s]));
+        }
+      }
+      ctx.strokeStyle = 'rgba(217, 78, 40, 0.65)';
+      ctx.lineWidth = 1.3;
       ctx.stroke();
 
       cursor = end;

@@ -296,7 +296,10 @@ export const ActionLogsView: React.FC<ActionLogsViewProps> = ({
                 <div key={ev.id} className="px-4 py-3 text-xs hover:bg-[var(--bg-surface-muted)] transition-colors">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                      <span className="tabular-mono text-[var(--text-muted)] shrink-0">
+                      <span
+                        title="Execution date and time"
+                        className="tabular-mono px-2 py-0.5 rounded-[3px] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-medium shrink-0"
+                      >
                         {String(ev.timestamp).slice(0, 19).replace('T', ' ')}
                       </span>
                       <span className="tabular-mono px-1.5 py-0.5 rounded-[3px] bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] font-semibold text-[var(--text-primary)]">

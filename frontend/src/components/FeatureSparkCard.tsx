@@ -100,12 +100,14 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-xs font-medium text-[var(--text-secondary)] truncate">
+          <div className="text-xs font-semibold text-[var(--text-primary)] leading-snug">
             {feature.label}
           </div>
-          <div className="tabular-mono text-xs text-[var(--text-muted)] truncate">
-            {feature.key}
-          </div>
+          {feature.subtitle && (
+            <div className="text-xs text-[var(--text-muted)] leading-snug mt-0.5 line-clamp-2">
+              {feature.subtitle}
+            </div>
+          )}
         </div>
         <div className="text-right shrink-0">
           <div className="tabular-mono text-sm font-semibold text-[var(--text-primary)]">
