@@ -176,7 +176,7 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
 
       const lbl = maxY - (spanY / 3) * r;
       ctx.fillStyle = '#6B6963';
-      ctx.font = '11px "JetBrains Mono", monospace';
+      ctx.font = '12px "JetBrains Mono", monospace';
       ctx.textAlign = 'right';
       ctx.fillText(`₹${lbl.toFixed(lbl >= 1000 ? 0 : 1)}`, padL - 6, y + 3.5);
     }
@@ -191,7 +191,7 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
 
         const stepLabel = activeMc.step_labels?.[c] ?? `t+${c}`;
         ctx.fillStyle = '#6B6963';
-        ctx.font = '11px "JetBrains Mono", monospace';
+        ctx.font = '12px "JetBrains Mono", monospace';
         ctx.textAlign = c === 0 ? 'left' : c === steps ? 'right' : 'center';
         ctx.fillText(stepLabel, x, padT + plotH + 15);
       }
@@ -231,7 +231,7 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
       ctx.restore();
 
       ctx.fillStyle = '#8F5106';
-      ctx.font = '600 11px "JetBrains Mono", monospace';
+      ctx.font = '600 12px "JetBrains Mono", monospace';
       ctx.textAlign = 'right';
       ctx.fillText(`P_wait ₹${pWait.toFixed(2)}`, padL + plotW - 4, wy - 4);
 

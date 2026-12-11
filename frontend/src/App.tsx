@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
+import { ActionLogsView } from './components/ActionLogsView';
+import { MultiChartView } from './components/MultiChartView';
+import { OrdersLedgerView } from './components/OrdersLedgerView';
 import { PortfolioView } from './components/PortfolioView';
+import { SearchAnalysisView } from './components/SearchAnalysisView';
 import { StockDeepDiveView } from './components/StockDeepDiveView';
 import { TopBar } from './components/TopBar';
 import { useEngineState } from './hooks/useSequenceAlphaData';
@@ -75,12 +79,28 @@ export const App: React.FC = () => {
             onSelectSymbol={handleOpenSymbol}
             onBackToPortfolio={() => setActiveView('portfolio')}
           />
+        ) : activeView === 'multichart' ? (
+          <MultiChartView
+            accountMode={accountMode}
+            account1={engine.account1}
+            account2={engine.account2}
+            onOpenStockDetail={handleOpenSymbol}
+          />
+        ) : activeView === 'search' ? (
+          <SearchAnalysisView accountMode={accountMode} />
+        ) : activeView === 'ledger' ? (
+          <OrdersLedgerView
+            accountMode={accountMode}
+            account1={engine.account1}
+            account2={engine.account2}
+            onSelectSymbol={handleOpenSymbol}
+          />
         ) : (
-          <div className="surface-card p-6">
-            <h1 className="text-xl font-semibold tracking-tight">
-              {activeView} view loading in next milestone...
-            </h1>
-          </div>
+          <ActionLogsView
+            accountMode={accountMode}
+            wsConnected={engine.wsConnected}
+            onSelectSymbol={handleOpenSymbol}
+          />
         )}
       </main>
     </div>

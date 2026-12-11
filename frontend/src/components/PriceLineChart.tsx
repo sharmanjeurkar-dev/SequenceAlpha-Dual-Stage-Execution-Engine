@@ -164,7 +164,7 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
 
       const priceLbl = maxP - (spanY / hRows) * r;
       ctx.fillStyle = '#6B6963';
-      ctx.font = '11px "JetBrains Mono", monospace';
+      ctx.font = '12px "JetBrains Mono", monospace';
       ctx.textAlign = 'right';
       ctx.fillText(`₹${priceLbl.toFixed(priceLbl >= 1000 ? 0 : 1)}`, padL - 6, y + 3.5);
     }
@@ -180,7 +180,7 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
     // X-axis time labels along the active series span
     const xTickCount = expanded ? 5 : 3;
     ctx.fillStyle = '#6B6963';
-    ctx.font = '11px "JetBrains Mono", monospace';
+    ctx.font = '12px "JetBrains Mono", monospace';
     for (let i = 0; i <= xTickCount; i++) {
       const idx = Math.min(pts.length - 1, Math.round((i / xTickCount) * (pts.length - 1)));
       const x = xOf(idx);
@@ -232,7 +232,7 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
       ctx.restore();
 
       ctx.fillStyle = textCol;
-      ctx.font = '11px "JetBrains Mono", monospace';
+      ctx.font = '12px "JetBrains Mono", monospace';
       ctx.textAlign = 'right';
       ctx.fillText(m.label, padL + plotW - 4, my - 4);
     });
@@ -293,7 +293,7 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
       // Current price callout right of the live dot in expanded view
       if (expanded) {
         ctx.fillStyle = '#141413';
-        ctx.font = '600 11px "JetBrains Mono", monospace';
+        ctx.font = '600 12px "JetBrains Mono", monospace';
         ctx.textAlign = 'left';
         ctx.fillText(`₹${pts[lastIdx].price.toFixed(2)}`, lastX + 9, lastY + 4);
       }
