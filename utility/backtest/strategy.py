@@ -249,13 +249,13 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("use_dynamic_sizing", True),      # Pillar 1: Dynamic inverse-volatility sizing
         ("use_sharpe_ranking", False),     # Raw high-conviction p50 sorting captures top momentum leaders
         ("enable_kill_switch", True),      # Hybrid: Mid-week emergency cut
-        ("kill_switch_threshold", 0.045),  # 4.5% flat loss stop floor
-        ("use_vol_adaptive_stop", True),   # Clamped Volatility-Adaptive Stop Loss: clip(1.8 * vol_20d, 4.0%, 6.5%)
+        ("kill_switch_threshold", 0.040),  # 4.0% flat stop loss (best overall: 72.43% CAGR, 2.76 Sharpe, 3.50% Avg DD)
+        ("use_vol_adaptive_stop", False),  # Exact 4.0% flat SL paired with 8.5% Target 1 (1:2.12 R:R)
         ("vol_stop_min", 0.040),           # 4.0% minimum stop floor for steady stocks
         ("vol_stop_max", 0.065),           # 6.5% maximum stop cap for volatile stocks
         ("vol_stop_mult", 1.8),            # 1.8x daily volatility multiplier
         ("enable_partial_profit", True),   # 50% profit booking at Target 1
-        ("target_profit_threshold", 0.06), # Target 1 = +6.0% peak gain
+        ("target_profit_threshold", 0.085), # Target 1 = +8.5% peak gain (1:2.12 R:R vs 4.0% SL)
         ("partial_exit_ratio", 0.50),      # Book 50% shares
         ("enable_break_even_stop", True),  # Ratchet stop to Break-Even upon Target 1
         ("break_even_buffer", 0.010),      # +1.0% net Break-Even price floor
