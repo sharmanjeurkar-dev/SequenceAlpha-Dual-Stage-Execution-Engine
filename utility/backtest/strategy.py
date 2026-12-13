@@ -3,6 +3,7 @@ Cross-Sectional Top-N Rebalancing Strategy for Backtrader using TFT Alpha Scores
 """
 
 import math
+import os
 import numpy as np
 import backtrader as bt
 import pandas as pd
@@ -280,6 +281,8 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("hygiene_min_price", 20.0),           # Minimum ₹20 price floor
         ("hygiene_min_turnover", 1e7),         # Minimum ₹1 Cr 20D average daily rupee turnover
         ("hygiene_skip_circuit_lock", False),  # Optional: skip candidates whose prior daily bar had High == Low
+        ("enable_largemidcap_only", True),     # Universe filter: restrict to NSE Nifty LargeMidcap 250 (exclude Small Caps)
+        ("largemidcap_csv_path", "Data/cache/nifty_largemidcap250.csv"),
         ("verbose", False),
     )
 
@@ -298,6 +301,18 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
             "peak_gain": 0.0,
         } for _ in range(self.p.total_positions)]
         self.quarantined = {}  # data -> expiry_bar
+        self._largemidcap_symbols = set()
+        if self.p.enable_largemidcap_only and self.p.largemidcap_csv_path:
+            csv_path = self.p.largemidcap_csv_path
+            if not os.path.isabs(csv_path) and not os.path.isfile(csv_path):
+                repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+                csv_path = os.path.join(repo_root, csv_path)
+            if os.path.isfile(csv_path):
+                lm_df = pd.read_csv(csv_path)
+                if "Symbol" in lm_df.columns:
+                    self._largemidcap_symbols = set(
+                        lm_df["Symbol"].astype(str).str.strip().tolist()
+                    )
 
     def compute_cohort_sizes(self, picks, budget_pct):
         """
@@ -509,6 +524,11 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
                             sma20 = float(np.mean(d.close.get(size=hist_len)))
                             if close_px < sma20:
                                 continue
+
+                    if self.p.enable_largemidcap_only and self._largemidcap_symbols:
+                        core_sym = str(d._name).split(":")[-1].split("-")[0].strip()
+                        if core_sym not in self._largemidcap_symbols:
+                            continue
 
                     if self.p.enable_hygiene_gate:
                         if self.p.hygiene_eq_only and not str(d._name).endswith("-EQ"):
