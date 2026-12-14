@@ -118,6 +118,22 @@ export interface TftCandidateSummary {
   decile_rank: number;
 }
 
+export interface PendingMcEntry {
+  symbol: string;
+  slot_id: number;
+  shortlisted_date: string;
+  shortlist_price: number;
+  allocated_cash: number;
+  volatility_20d: number;
+  tft_p50: number;
+  upside_skew: number;
+  streak: number;
+  last_signal: string;
+  last_p_wait: number | null;
+  last_eval_time: string | null;
+  status: string;
+}
+
 export interface AccountBundle {
   account_id: number;
   title: string;
@@ -136,6 +152,7 @@ export interface AccountBundle {
   day_pnl?: number;
   day_pnl_pct?: number;
   slots: PortfolioSlot[];
+  pending_mc_entries?: PendingMcEntry[];
   symbol_charts: Record<string, PriceBar[]>;
   quarantine: Record<string, number>;
   daily_summary: DailySummaryPoint[];

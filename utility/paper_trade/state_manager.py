@@ -84,6 +84,7 @@ class PortfolioStateManager:
                 for i in range(self.total_positions)
             ],
             "quarantine": {},  # symbol -> remaining_bars
+            "pending_mc_entries": [],  # shortlisted candidates awaiting morning MC entry
         }
 
     def load_state(self) -> dict:
@@ -91,7 +92,10 @@ class PortfolioStateManager:
             try:
                 self._last_loaded_mtime = os.path.getmtime(self.state_file)
                 with open(self.state_file, "r") as f:
-                    return json.load(f)
+                    loaded = json.load(f)
+                if isinstance(loaded, dict) and "pending_mc_entries" not in loaded:
+                    loaded["pending_mc_entries"] = []
+                return loaded
             except Exception:
                 pass
         self._last_loaded_mtime = 0.0
@@ -105,6 +109,8 @@ class PortfolioStateManager:
                 if mtime > getattr(self, "_last_loaded_mtime", 0.0):
                     with open(self.state_file, "r") as f:
                         new_state = json.load(f)
+                    if isinstance(new_state, dict) and "pending_mc_entries" not in new_state:
+                        new_state["pending_mc_entries"] = []
                     if "live_quotes" in getattr(self, "state", {}) and "live_quotes" not in new_state:
                         new_state["live_quotes"] = self.state["live_quotes"]
                     self.state = new_state
@@ -272,6 +278,7 @@ class PortfolioStateManager:
         upside_skews: Dict[str, float] = None,
         is_bear_regime: Optional[bool] = None,
         macro_regime_info: Optional[Dict[str, Any]] = None,
+        defer_entries_to_mc: bool = False,
     ) -> Tuple[List[dict], List[dict]]:
         """
         Executes Day-5 cohort rollover, liquidates expiring/losing slots,
@@ -357,20 +364,35 @@ class PortfolioStateManager:
         slots_to_fill = expiring_slots[:target_cohort_size]
         num_needed = len(slots_to_fill)
         chosen_picks = []
+        chosen_meta: Dict[str, Tuple[float, float]] = {}
+        pending_syms = {
+            p.get("symbol")
+            for p in self.state.get("pending_mc_entries", [])
+            if isinstance(p, dict) and p.get("symbol")
+        }
         for item in candidates:
             if len(chosen_picks) >= num_needed:
                 break
             sym, score = item[0], item[1]
             if score <= self.min_score:
                 continue
+            skew_val = 0.0
             if len(item) >= 3:
-                if item[2] < self.min_upside_skew:
+                skew_val = float(item[2])
+                if skew_val < self.min_upside_skew:
                     continue
             elif upside_skews is not None and sym in upside_skews:
-                if upside_skews[sym] < self.min_upside_skew:
+                skew_val = float(upside_skews[sym])
+                if skew_val < self.min_upside_skew:
                     continue
-            if sym not in active_symbols and sym not in quarantined_symbols and sym not in chosen_picks:
+            if (
+                sym not in active_symbols
+                and sym not in quarantined_symbols
+                and sym not in pending_syms
+                and sym not in chosen_picks
+            ):
                 chosen_picks.append(sym)
+                chosen_meta[sym] = (float(score), skew_val)
 
         if not chosen_picks:
             self.save_state()
@@ -399,6 +421,37 @@ class PortfolioStateManager:
         inv_vols = [1.0 / max(volatilities.get(sym, 0.025), 0.005) for sym in chosen_picks]
         tot_inv = sum(inv_vols)
         weights = [iv / tot_inv for iv in inv_vols]
+
+        if defer_entries_to_mc:
+            pending_queue = list(self.state.get("pending_mc_entries", []))
+            for i, s in enumerate(slots_to_fill):
+                if i < len(chosen_picks):
+                    sym = chosen_picks[i]
+                    price = current_prices.get(sym)
+                    if price is None or price <= 0:
+                        continue
+                    vol = volatilities.get(sym, 0.025)
+                    stock_cash = cohort_budget * weights[i]
+                    score_v, skew_v = chosen_meta.get(sym, (0.0, 0.0))
+                    pending_item = {
+                        "symbol": sym,
+                        "slot_id": s["slot_id"],
+                        "shortlisted_date": today_iso,
+                        "shortlist_price": round(float(price), 2),
+                        "allocated_cash": round(float(stock_cash), 2),
+                        "volatility_20d": float(vol),
+                        "tft_p50": round(score_v, 4),
+                        "upside_skew": round(skew_v, 3),
+                        "streak": 0,
+                        "last_signal": "PENDING_MORNING_MC",
+                        "last_p_wait": None,
+                        "last_eval_time": None,
+                        "status": "PENDING",
+                    }
+                    pending_queue.append(pending_item)
+            self.state["pending_mc_entries"] = pending_queue
+            self.save_state()
+            return exit_orders, buy_orders
 
         for i, s in enumerate(slots_to_fill):
             if i < len(chosen_picks):
@@ -445,6 +498,130 @@ class PortfolioStateManager:
 
         self.save_state()
         return exit_orders, buy_orders
+
+    def execute_pending_mc_entry(
+        self,
+        symbol: str,
+        fill_price: float,
+        reason: str = "Morning MC Entry",
+        entry_date: Optional[str] = None,
+    ) -> Optional[dict]:
+        """
+        Converts a shortlisted candidate in `pending_mc_entries` into an active portfolio slot
+        strictly at the morning Monte Carlo fill price. P&L begins from `fill_price`.
+        """
+        self.sync_state_from_disk()
+        pending_list = list(self.state.get("pending_mc_entries", []))
+        target_idx = next(
+            (idx for idx, p in enumerate(pending_list) if p.get("symbol") == symbol),
+            None,
+        )
+        if target_idx is None or fill_price <= 0:
+            return None
+
+        pending = pending_list[target_idx]
+        # Skip if already held in an active slot
+        if any(s.get("symbol") == symbol for s in self.state["slots"]):
+            pending_list.pop(target_idx)
+            self.state["pending_mc_entries"] = pending_list
+            self.save_state()
+            return None
+
+        # Choose reserved empty slot, or first available empty slot
+        preferred_id = pending.get("slot_id")
+        target_slot = next(
+            (s for s in self.state["slots"] if s["slot_id"] == preferred_id and s["symbol"] is None),
+            None,
+        )
+        if target_slot is None:
+            target_slot = next((s for s in self.state["slots"] if s["symbol"] is None), None)
+        if target_slot is None:
+            return None
+
+        cash_bal = float(self.state.get("cash_balance", 0.0))
+        allocated = float(pending.get("allocated_cash") or 0.0)
+        spendable = min(allocated, cash_bal * 0.995) if allocated > 0 else (cash_bal * 0.2)
+        shares = int(spendable / (fill_price * 1.003))
+        if shares <= 0:
+            return None
+
+        vol = float(pending.get("volatility_20d") or 0.025)
+        stop_dist = (
+            min(self.vol_stop_max, max(self.vol_stop_min, self.vol_stop_mult * vol))
+            if self.use_vol_adaptive_stop
+            else self.stop_loss_threshold
+        )
+        stop_px = round(fill_price * (1.0 - stop_dist), 2)
+        entry_dt = entry_date or datetime.now().date().isoformat()
+
+        target_slot["symbol"] = symbol
+        target_slot["entry_date"] = entry_dt
+        target_slot["entry_price"] = round(fill_price, 2)
+        target_slot["ltp"] = round(fill_price, 2)
+        target_slot["peak_price"] = round(fill_price, 2)
+        target_slot["peak_gain"] = 0.0
+        target_slot["target_hit"] = False
+        target_slot["volatility_20d"] = vol
+        target_slot["stop_price"] = stop_px
+        target_slot["holding_bar"] = 0
+        target_slot["expiry_bar"] = self.holding_bars
+
+        spent = shares * fill_price * 1.003
+        self.state["cash_balance"] = max(0.0, cash_bal - spent)
+        pending_list.pop(target_idx)
+        self.state["pending_mc_entries"] = pending_list
+        self.save_state()
+
+        return {
+            "action": "BUY_MC_ENTRY",
+            "slot_id": target_slot["slot_id"],
+            "symbol": symbol,
+            "shares": shares,
+            "price": round(fill_price, 2),
+            "stop_price": stop_px,
+            "cash_allocated": round(spendable, 2),
+            "reason": reason,
+        }
+
+    def execute_mc_exit(
+        self,
+        slot_id: int,
+        symbol: str,
+        exit_price: float,
+        reason: str = "MC Early Profit Exit",
+    ) -> Optional[dict]:
+        """Liquidates an active slot triggered by Stage-2 Exit Monte Carlo."""
+        self.sync_state_from_disk()
+        target_slot = next(
+            (s for s in self.state["slots"] if s["slot_id"] == slot_id and s.get("symbol") == symbol),
+            None,
+        )
+        if target_slot is None or int(target_slot.get("current_shares") or 0) <= 0 or exit_price <= 0:
+            return None
+
+        shares = int(target_slot["current_shares"])
+        entry_px = float(target_slot.get("entry_price") or exit_price)
+        entry_dt = target_slot.get("entry_date")
+        proceeds = shares * exit_price
+        self.state["cash_balance"] = float(self.state.get("cash_balance", 0.0)) + proceeds
+
+        ret = (exit_price / entry_px) - 1.0 if entry_px > 0 else 0.0
+        if ret < 0:
+            self.state["quarantine"][symbol] = self.quarantine_bars
+
+        self._clear_slot(target_slot)
+        self.save_state()
+
+        return {
+            "action": "MC_EARLY_EXIT",
+            "slot_id": slot_id,
+            "symbol": symbol,
+            "shares": shares,
+            "price": round(exit_price, 2),
+            "entry_price": entry_px,
+            "entry_date": entry_dt,
+            "reason": reason,
+        }
 
     def _clear_slot(self, slot: dict):
         slot["symbol"] = None
