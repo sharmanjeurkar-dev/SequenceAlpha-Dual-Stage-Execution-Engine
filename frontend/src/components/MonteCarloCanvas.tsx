@@ -610,6 +610,17 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
               Exit (Daily)
             </button>
           </div>
+          {activeMc?.available && activeMc.session_date && (
+            <span
+              className={`tabular-mono text-xs px-2 py-0.5 rounded-[4px] border ${
+                activeMc.is_live_queue
+                  ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6] font-medium'
+                  : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+              }`}
+            >
+              {activeMc.is_live_queue ? `Live · ${activeMc.session_date}` : `Replay · ${activeMc.session_date}`}
+            </span>
+          )}
         </div>
 
         {activeMc?.available && (

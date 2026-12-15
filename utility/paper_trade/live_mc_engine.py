@@ -221,6 +221,11 @@ def evaluate_pending_entries_step(
         pending["last_p_wait"] = round(float(p_wait), 2)
         pending["last_f_mean"] = round(float(f_mean), 2)
         pending["last_cvar"] = round(float(cvar), 2)
+        pending["last_mu"] = round(float(feats["mu_5m"]), 6)
+        pending["last_sigma"] = round(float(feats["sigma_5m"]), 6)
+        pending["last_ltp"] = round(float(p_t), 2)
+        pending["last_m_rem"] = int(m_rem)
+        pending["day_open"] = round(float(day_open), 2)
 
         prev_streak = int(pending.get("streak") or 0)
         streak = (prev_streak + 1) if p_t <= float(p_wait) else 0

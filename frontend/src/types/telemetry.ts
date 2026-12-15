@@ -216,6 +216,7 @@ export interface MonteCarloPayload {
   available: boolean;
   mode: 'entry' | 'exit';
   reason?: string;
+  is_live_queue?: boolean;
   session_date?: string;
   n_simulations?: number;
   alpha?: number;
