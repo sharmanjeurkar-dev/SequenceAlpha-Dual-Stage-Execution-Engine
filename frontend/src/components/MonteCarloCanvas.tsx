@@ -575,21 +575,21 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
   return (
     <div className="surface-card p-3.5 space-y-2.5">
       {/* Compact Header & Mode Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] whitespace-nowrap">
             Monte Carlo Minimax Simulation
           </h3>
           <div
             role="group"
             aria-label="Monte Carlo stage mode"
-            className="inline-flex bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] rounded-[4px] p-0.5"
+            className="inline-flex shrink-0 bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] rounded-[4px] p-0.5"
           >
             <button
               type="button"
               aria-pressed={selectedMode === 'entry'}
               onClick={() => setSelectedMode('entry')}
-              className={`h-6 px-2 rounded-[3px] text-xs font-medium ${
+              className={`inline-flex items-center h-7 px-2.5 rounded-[3px] text-xs font-medium whitespace-nowrap ${
                 selectedMode === 'entry'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-control)]'
                   : 'text-[var(--text-secondary)]'
@@ -601,7 +601,7 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
               type="button"
               aria-pressed={selectedMode === 'exit'}
               onClick={() => setSelectedMode('exit')}
-              className={`h-6 px-2 rounded-[3px] text-xs font-medium ${
+              className={`inline-flex items-center h-7 px-2.5 rounded-[3px] text-xs font-medium whitespace-nowrap ${
                 selectedMode === 'exit'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-control)]'
                   : 'text-[var(--text-secondary)]'
@@ -610,29 +610,31 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
               Exit (Daily)
             </button>
           </div>
-          {activeMc?.available && activeMc.session_date && (
-            <span
-              className={`tabular-mono text-xs px-2 py-0.5 rounded-[4px] border ${
-                activeMc.is_live_queue
-                  ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6] font-medium'
-                  : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
-              }`}
-            >
-              {activeMc.is_live_queue ? `Live · ${activeMc.session_date}` : `Replay · ${activeMc.session_date}`}
-            </span>
-          )}
         </div>
 
         {activeMc?.available && (
-          <span
-            className={`tabular-mono text-xs px-2 py-0.5 rounded-[4px] border font-medium ${
-              isActionSignal
-                ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6]'
-                : 'bg-[var(--tint-warning)] text-[var(--status-warning)] border-[#E6CEA8]'
-            }`}
-          >
-            {signalText}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {activeMc.session_date && (
+              <span
+                className={`inline-flex items-center tabular-mono text-xs px-2 py-0.5 rounded-[4px] border whitespace-nowrap shrink-0 ${
+                  activeMc.is_live_queue
+                    ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6] font-medium'
+                    : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                }`}
+              >
+                {activeMc.is_live_queue ? `Live · ${activeMc.session_date}` : `Replay · ${activeMc.session_date}`}
+              </span>
+            )}
+            <span
+              className={`inline-flex items-center tabular-mono text-xs px-2 py-0.5 rounded-[4px] border font-medium ${
+                isActionSignal
+                  ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6]'
+                  : 'bg-[var(--tint-warning)] text-[var(--status-warning)] border-[#E6CEA8]'
+              }`}
+            >
+              {signalText}
+            </span>
+          </div>
         )}
       </div>
 
