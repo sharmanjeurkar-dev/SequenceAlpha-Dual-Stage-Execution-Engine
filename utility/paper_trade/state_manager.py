@@ -558,6 +558,8 @@ class PortfolioStateManager:
         target_slot["entry_date"] = entry_dt
         target_slot["entry_price"] = round(fill_price, 2)
         target_slot["ltp"] = round(fill_price, 2)
+        target_slot["current_shares"] = shares
+        target_slot["original_shares"] = shares
         target_slot["peak_price"] = round(fill_price, 2)
         target_slot["peak_gain"] = 0.0
         target_slot["target_hit"] = False
