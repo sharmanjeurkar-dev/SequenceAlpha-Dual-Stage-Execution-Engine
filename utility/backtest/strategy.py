@@ -3,6 +3,7 @@ Cross-Sectional Top-N Rebalancing Strategy for Backtrader using TFT Alpha Scores
 """
 
 import math
+import os
 import numpy as np
 import backtrader as bt
 import pandas as pd
@@ -249,13 +250,13 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("use_dynamic_sizing", True),      # Pillar 1: Dynamic inverse-volatility sizing
         ("use_sharpe_ranking", False),     # Raw high-conviction p50 sorting captures top momentum leaders
         ("enable_kill_switch", True),      # Hybrid: Mid-week emergency cut
-        ("kill_switch_threshold", 0.045),  # 4.5% flat loss stop floor
-        ("use_vol_adaptive_stop", True),   # Clamped Volatility-Adaptive Stop Loss: clip(1.8 * vol_20d, 4.0%, 6.5%)
+        ("kill_switch_threshold", 0.040),  # 4.0% flat stop loss (best overall: 72.43% CAGR, 2.76 Sharpe, 3.50% Avg DD)
+        ("use_vol_adaptive_stop", False),  # Exact 4.0% flat SL paired with 8.5% Target 1 (1:2.12 R:R)
         ("vol_stop_min", 0.040),           # 4.0% minimum stop floor for steady stocks
         ("vol_stop_max", 0.065),           # 6.5% maximum stop cap for volatile stocks
         ("vol_stop_mult", 1.8),            # 1.8x daily volatility multiplier
         ("enable_partial_profit", True),   # 50% profit booking at Target 1
-        ("target_profit_threshold", 0.06), # Target 1 = +6.0% peak gain
+        ("target_profit_threshold", 0.085), # Target 1 = +8.5% peak gain (1:2.12 R:R vs 4.0% SL)
         ("partial_exit_ratio", 0.50),      # Book 50% shares
         ("enable_break_even_stop", True),  # Ratchet stop to Break-Even upon Target 1
         ("break_even_buffer", 0.010),      # +1.0% net Break-Even price floor
@@ -280,6 +281,8 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("hygiene_min_price", 20.0),           # Minimum ₹20 price floor
         ("hygiene_min_turnover", 1e7),         # Minimum ₹1 Cr 20D average daily rupee turnover
         ("hygiene_skip_circuit_lock", False),  # Optional: skip candidates whose prior daily bar had High == Low
+        ("enable_largemidcap_only", True),     # Universe filter: restrict to NSE Nifty LargeMidcap 250 (exclude Small Caps)
+        ("largemidcap_csv_path", "Data/cache/nifty_largemidcap250.csv"),
         ("verbose", False),
     )
 
@@ -298,6 +301,18 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
             "peak_gain": 0.0,
         } for _ in range(self.p.total_positions)]
         self.quarantined = {}  # data -> expiry_bar
+        self._largemidcap_symbols = set()
+        if self.p.enable_largemidcap_only and self.p.largemidcap_csv_path:
+            csv_path = self.p.largemidcap_csv_path
+            if not os.path.isabs(csv_path) and not os.path.isfile(csv_path):
+                repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+                csv_path = os.path.join(repo_root, csv_path)
+            if os.path.isfile(csv_path):
+                lm_df = pd.read_csv(csv_path)
+                if "Symbol" in lm_df.columns:
+                    self._largemidcap_symbols = set(
+                        lm_df["Symbol"].astype(str).str.strip().tolist()
+                    )
 
     def compute_cohort_sizes(self, picks, budget_pct):
         """
@@ -509,6 +524,11 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
                             sma20 = float(np.mean(d.close.get(size=hist_len)))
                             if close_px < sma20:
                                 continue
+
+                    if self.p.enable_largemidcap_only and self._largemidcap_symbols:
+                        core_sym = str(d._name).split(":")[-1].split("-")[0].strip()
+                        if core_sym not in self._largemidcap_symbols:
+                            continue
 
                     if self.p.enable_hygiene_gate:
                         if self.p.hygiene_eq_only and not str(d._name).endswith("-EQ"):

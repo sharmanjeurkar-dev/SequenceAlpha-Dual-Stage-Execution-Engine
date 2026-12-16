@@ -31,7 +31,6 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
 }) => {
   const [expanded, setExpanded] = useState<boolean>(defaultExpanded);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [hoverCursorY, setHoverCursorY] = useState<number | null>(null);
   const [windowSize, setWindowSize] = useState<number>(64);
   const [endOffset, setEndOffset] = useState<number>(0); // 0 = latest bar
 
@@ -40,9 +39,14 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
   const padLRef = useRef<number>(72);
   const pulsePhaseRef = useRef<number>(0);
   const animIdRef = useRef<number | null>(null);
+  const cursorRef = useRef<{ x: number; y: number } | null>(null);
+  const hoverIdxRef = useRef<number | null>(null);
+  const hoverRafRef = useRef<number | null>(null);
 
   useEffect(() => {
     setEndOffset(0);
+    hoverIdxRef.current = null;
+    cursorRef.current = null;
     setHoverIdx(null);
   }, [symbol, bars.length]);
 
@@ -337,50 +341,57 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
       }
     }
 
-    // 5. TRADINGVIEW-STYLE HOVER SCRUB CROSSHAIR + AXIS PRICE/TIME BADGES + FLOATING TOOLTIP
-    if (hoverIdx !== null && hoverIdx >= 0 && hoverIdx < pts.length) {
-      const hBar = pts[hoverIdx];
-      const hx = Math.round(xOf(hoverIdx)) + 0.5;
-      const hy = Math.round(yOf(hBar.price)) + 0.5;
+    // 5. SMOOTH FREE-FLOATING TRADINGVIEW CROSSHAIR + AXIS PRICE/TIME BADGES + OHLCV TOOLTIP
+    const activeHoverIdx = hoverIdxRef.current;
+    const rawCursor = cursorRef.current;
+    if (activeHoverIdx !== null && activeHoverIdx >= 0 && activeHoverIdx < pts.length && rawCursor !== null) {
+      const hBar = pts[activeHoverIdx];
+      const ptX = xOf(activeHoverIdx);
+      const ptY = yOf(hBar.price);
+      const cx = Math.max(padL, Math.min(padL + plotW, rawCursor.x));
+      const cy = Math.max(padT, Math.min(padT + plotH, rawCursor.y));
+      const drawX = Math.round(cx) + 0.5;
+      const drawY = Math.round(cy) + 0.5;
+      const cursorPrice = maxP - ((cy - padT) / plotH) * spanY;
 
       ctx.save();
-      ctx.strokeStyle = 'rgba(20, 20, 19, 0.50)';
+      ctx.strokeStyle = 'rgba(20, 20, 19, 0.45)';
       ctx.setLineDash([3, 3]);
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(hx, padT);
-      ctx.lineTo(hx, padT + plotH);
-      ctx.moveTo(padL, hy);
-      ctx.lineTo(padL + plotW, hy);
+      ctx.moveTo(drawX, padT);
+      ctx.lineTo(drawX, padT + plotH);
+      ctx.moveTo(padL, drawY);
+      ctx.lineTo(padL + plotW, drawY);
       ctx.stroke();
       ctx.restore();
 
-      // Active point marker
+      // Active bar marker on the price line
       ctx.beginPath();
-      ctx.arc(hx, hy, 4, 0, Math.PI * 2);
+      ctx.arc(ptX, ptY, 4, 0, Math.PI * 2);
       ctx.fillStyle = '#D94E28';
       ctx.fill();
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = '#FFFFFF';
       ctx.stroke();
 
-      // Y-axis TradingView Price Tag (anchored directly on Y-axis at hy)
-      const yPriceText = formatInr(hBar.price, hBar.price >= 10000 ? 0 : 2);
+      // Y-axis TradingView Price Tag (smoothly tracks cursor Y price)
+      const yPriceText = formatInr(cursorPrice, cursorPrice >= 10000 ? 0 : 2);
       ctx.font = '600 12px "JetBrains Mono", monospace';
       const yTagW = Math.min(padL - 2, Math.max(54, ctx.measureText(yPriceText).width + 10));
       const yTagH = 20;
-      const yTagTop = Math.max(padT, Math.min(padT + plotH - yTagH, hy - yTagH / 2));
+      const yTagTop = Math.max(padT, Math.min(padT + plotH - yTagH, cy - yTagH / 2));
       ctx.fillStyle = '#18181B';
       ctx.fillRect(padL - yTagW - 2, yTagTop, yTagW, yTagH);
       ctx.fillStyle = '#FFFFFF';
       ctx.textAlign = 'right';
       ctx.fillText(yPriceText, padL - 6, yTagTop + 14);
 
-      // X-axis TradingView Date/Time Tag (anchored directly on X-axis at hx)
+      // X-axis TradingView Date/Time Tag (smoothly tracks cursor X)
       const xTimeText = hBar.time || hBar.shortTime || '';
       const xTagW = Math.max(66, ctx.measureText(xTimeText).width + 14);
       const xTagH = 20;
-      const xTagLeft = Math.max(padL, Math.min(padL + plotW - xTagW, hx - xTagW / 2));
+      const xTagLeft = Math.max(padL, Math.min(padL + plotW - xTagW, cx - xTagW / 2));
       const xTagTop = padT + plotH + 4;
       ctx.fillStyle = '#18181B';
       ctx.fillRect(xTagLeft, xTagTop, xTagW, xTagH);
@@ -388,8 +399,8 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
       ctx.textAlign = 'center';
       ctx.fillText(xTimeText, xTagLeft + xTagW / 2, xTagTop + 14);
 
-      // Floating TradingView-style OHLC / Delta Tooltip Card near cursor
-      const prevBar = hoverIdx > 0 ? pts[hoverIdx - 1] : null;
+      // Floating TradingView-style OHLCV / Delta Tooltip Card near cursor
+      const prevBar = activeHoverIdx > 0 ? pts[activeHoverIdx - 1] : null;
       const barChgPct =
         prevBar && prevBar.price > 0
           ? ((hBar.price - prevBar.price) / prevBar.price) * 100
@@ -421,10 +432,9 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
       ctx.font = '12px "JetBrains Mono", monospace';
       const boxW = Math.max(...lines.map((l) => ctx.measureText(l.text).width)) + 20;
       const boxH = lines.length * 17 + 12;
-      const preferRight = hx + 14 + boxW <= padL + plotW;
-      const boxX = preferRight ? hx + 14 : Math.max(padL + 6, hx - 14 - boxW);
-      const anchorY = hoverCursorY !== null ? hoverCursorY : hy;
-      const boxY = Math.max(padT + 4, Math.min(padT + plotH - boxH - 4, anchorY - boxH / 2));
+      const preferRight = cx + 14 + boxW <= padL + plotW;
+      const boxX = preferRight ? cx + 14 : Math.max(padL + 6, cx - 14 - boxW);
+      const boxY = Math.max(padT + 4, Math.min(padT + plotH - boxH - 4, cy - boxH / 2));
 
       ctx.save();
       ctx.shadowColor = 'rgba(20, 20, 19, 0.08)';
@@ -447,7 +457,7 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
     }
 
     ctx.restore();
-  }, [expanded, hoverCursorY, hoverIdx, isLiveFeed, isViewingLatest, markers, plotRightAnchorRatio, visibleSlice.items]);
+  }, [expanded, isLiveFeed, isViewingLatest, markers, plotRightAnchorRatio, visibleSlice.items]);
 
   useEffect(() => {
     drawChart();
@@ -489,6 +499,22 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
     };
   }, [drawChart, isLiveFeed, isViewingLatest]);
 
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null) {
+        window.cancelAnimationFrame(hoverRafRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleHoverDraw = useCallback(() => {
+    if (hoverRafRef.current !== null) return;
+    hoverRafRef.current = window.requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      drawChart();
+    });
+  }, [drawChart]);
+
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     const pts = visibleSlice.items;
@@ -498,11 +524,17 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
     const padR = 18;
     const plotW = Math.max(40, rect.width - padL - padR);
     const seriesSpanW = plotW * plotRightAnchorRatio;
-    const relX = e.clientX - rect.left - padL;
+    const rawX = e.clientX - rect.left;
+    const rawY = e.clientY - rect.top;
+    const relX = rawX - padL;
     const ratio = Math.max(0, Math.min(1, relX / Math.max(seriesSpanW, 1)));
     const idx = Math.round(ratio * (pts.length - 1));
-    setHoverIdx(idx);
-    setHoverCursorY(e.clientY - rect.top);
+    cursorRef.current = { x: rawX, y: rawY };
+    if (hoverIdxRef.current !== idx) {
+      hoverIdxRef.current = idx;
+      setHoverIdx(idx);
+    }
+    scheduleHoverDraw();
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -593,8 +625,10 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
           onPointerMove={handlePointerMove}
           onPointerDown={handlePointerMove}
           onPointerLeave={() => {
+            cursorRef.current = null;
+            hoverIdxRef.current = null;
             setHoverIdx(null);
-            setHoverCursorY(null);
+            scheduleHoverDraw();
           }}
           onWheel={handleWheel}
           aria-label={`Price line chart for ${symbol}`}

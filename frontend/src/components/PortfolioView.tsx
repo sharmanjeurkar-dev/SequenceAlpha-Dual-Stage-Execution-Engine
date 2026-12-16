@@ -158,6 +158,10 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
     return (activeBundle?.slots || []).filter((s) => Boolean(s.symbol));
   }, [activeBundle?.slots]);
 
+  const pendingMcEntries = useMemo(() => {
+    return activeBundle?.pending_mc_entries || [];
+  }, [activeBundle?.pending_mc_entries]);
+
   return (
     <div className="space-y-6">
       {/* Page Header */}
@@ -398,6 +402,74 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                 className="h-full bg-[var(--accent-primary)] transition-all duration-300"
               />
             </div>
+          </div>
+        </section>
+      )}
+
+      {/* Pending Morning MC Entry Queue (Shortlisted at 14:50, Not Yet Bought) */}
+      {accountMode !== 'compare' && pendingMcEntries.length > 0 && (
+        <section aria-labelledby="pending-mc-heading" className="surface-card overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="pending-mc-heading" className="text-sm font-semibold text-[var(--text-primary)]">
+                Pending Morning MC Entry Queue ({pendingMcEntries.length})
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Shortlisted at EOD and queued for 09:15 to 10:45 IST Stage-1 Monte Carlo entry. Positions open and P&amp;L starts strictly from the morning MC fill price.
+              </p>
+            </div>
+            <span className="tabular-mono text-xs px-2 py-0.5 rounded-[4px] bg-[var(--tint-warning)] text-[var(--status-warning)] border border-[#E6CEA8] font-medium">
+              Awaiting Morning Fill
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
+                  <th className="py-2 px-4 font-medium">Symbol</th>
+                  <th className="py-2 px-3 font-medium">Shortlisted</th>
+                  <th className="py-2 px-3 font-medium text-right">Ref Price</th>
+                  <th className="py-2 px-3 font-medium text-right">Budget</th>
+                  <th className="py-2 px-3 font-medium text-right">Live P_wait</th>
+                  <th className="py-2 px-3 font-medium text-right">Streak</th>
+                  <th className="py-2 px-4 font-medium">MC Signal</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {pendingMcEntries.map((p) => (
+                  <tr key={p.symbol} className="hover:bg-[var(--bg-surface-muted)] transition-colors">
+                    <td className="py-2.5 px-4">
+                      <button
+                        type="button"
+                        onClick={() => onSelectSymbol(p.symbol)}
+                        className="font-semibold text-[var(--text-primary)] hover:underline"
+                      >
+                        {cleanSymbol(p.symbol)}
+                      </button>
+                    </td>
+                    <td className="py-2.5 px-3 tabular-mono text-[var(--text-secondary)]">
+                      {p.shortlisted_date}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono">
+                      {formatInr(p.shortlist_price)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono">
+                      {formatInr(p.allocated_cash, 0)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono">
+                      {p.last_p_wait !== null ? formatInr(p.last_p_wait) : 'Pending 09:15'}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono">
+                      {p.streak}/2
+                    </td>
+                    <td className="py-2.5 px-4 tabular-mono text-[var(--text-secondary)]">
+                      {p.last_signal}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
       )}

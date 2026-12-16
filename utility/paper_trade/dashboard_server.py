@@ -884,6 +884,7 @@ def build_account_bundle(acc_id: int) -> dict:
         "day_pnl": total_day_pnl,
         "day_pnl_pct": day_pnl_pct,
         "slots": state.get("slots", []),
+        "pending_mc_entries": state.get("pending_mc_entries", []),
         "symbol_charts": load_active_symbol_charts(state),
         "quarantine": state.get("quarantine", {}),
         "daily_summary": daily_sum,
