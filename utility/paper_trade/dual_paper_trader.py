@@ -368,6 +368,22 @@ class PaperTradingEngine:
         self.mgr.sync_state_from_disk()
         from utility.paper_trade.live_mc_engine import evaluate_mc_exits_for_slots
 
+        # Refresh holding_bar for all active positions before evaluating Exit MC
+        eval_dt = (
+            pd.to_datetime(sim_date).date()
+            if sim_date
+            else datetime.now().date()
+        )
+        for s in self.mgr.state.get("slots", []):
+            if s.get("symbol") and int(s.get("current_shares") or 0) > 0 and s.get("entry_date"):
+                try:
+                    entry_dt = pd.to_datetime(s["entry_date"]).date()
+                    if eval_dt > entry_dt:
+                        bdays = max(1, int(np.busday_count(entry_dt, eval_dt)))
+                        s["holding_bar"] = max(int(s.get("holding_bar") or 0), bdays)
+                except Exception:
+                    pass
+
         recs = evaluate_mc_exits_for_slots(
             slots=self.mgr.state.get("slots", []),
             current_prices=current_prices,

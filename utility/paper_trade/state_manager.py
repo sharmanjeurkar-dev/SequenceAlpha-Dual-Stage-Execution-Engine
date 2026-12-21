@@ -6,6 +6,8 @@ and uncapped cash-aware daily cohort rebalancing.
 
 import json
 import os
+import threading
+import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -85,6 +87,7 @@ class PortfolioStateManager:
             ],
             "quarantine": {},  # symbol -> remaining_bars
             "pending_mc_entries": [],  # shortlisted candidates awaiting morning MC entry
+            "capital_alerts": [],  # INSUFFICIENT_CAPITAL / PARTIALLY_INSUFFICIENT alerts for dashboard
         }
 
     def load_state(self) -> dict:
@@ -120,16 +123,24 @@ class PortfolioStateManager:
                 pass
         return False
 
+    def _get_lock(self) -> threading.RLock:
+        lock = getattr(self, "_state_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._state_lock = lock
+        return lock
+
     def save_state(self):
-        self.state["last_updated"] = datetime.now().isoformat()
-        temp_file = f"{self.state_file}.tmp"
-        with open(temp_file, "w") as f:
-            json.dump(self.state, f, indent=2)
-        os.replace(temp_file, self.state_file)
-        try:
-            self._last_loaded_mtime = os.path.getmtime(self.state_file)
-        except Exception:
-            pass
+        with self._get_lock():
+            self.state["last_updated"] = datetime.now().isoformat()
+            temp_file = f"{self.state_file}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+            with open(temp_file, "w") as f:
+                json.dump(self.state, f, indent=2)
+            os.replace(temp_file, self.state_file)
+            try:
+                self._last_loaded_mtime = os.path.getmtime(self.state_file)
+            except Exception:
+                pass
 
     def process_intraday_ticks(self, current_prices: Dict[str, float]) -> List[dict]:
         """
@@ -538,52 +549,106 @@ class PortfolioStateManager:
         if target_slot is None:
             return None
 
-        cash_bal = float(self.state.get("cash_balance", 0.0))
-        allocated = float(pending.get("allocated_cash") or 0.0)
-        spendable = min(allocated, cash_bal * 0.995) if allocated > 0 else (cash_bal * 0.2)
-        shares = int(spendable / (fill_price * 1.003))
-        if shares <= 0:
-            return None
+        with self._get_lock():
+            cash_bal = float(self.state.get("cash_balance", 0.0))
+            allocated = float(pending.get("allocated_cash") or 0.0)
+            # Preserve explicit zero allocation (never substitute discretionary spending)
+            if allocated <= 0:
+                alerts = self.state.setdefault("capital_alerts", [])
+                alerts.append({
+                    "status": "INSUFFICIENT_CAPITAL",
+                    "symbol": symbol,
+                    "target_shares": 0,
+                    "affordable_shares": 0,
+                    "needed_cash": round(fill_price * 1.003, 2),
+                    "available_cash": round(cash_bal, 2),
+                    "reason": "Zero cash allocated after reserve buffer",
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                })
+                self.state["capital_alerts"] = alerts[-20:]
+                if "deadline" in str(reason).lower():
+                    pending_list.pop(target_idx)
+                    self.state["pending_mc_entries"] = pending_list
+                self.save_state()
+                return None
 
-        vol = float(pending.get("volatility_20d") or 0.025)
-        stop_dist = (
-            min(self.vol_stop_max, max(self.vol_stop_min, self.vol_stop_mult * vol))
-            if self.use_vol_adaptive_stop
-            else self.stop_loss_threshold
-        )
-        stop_px = round(fill_price * (1.0 - stop_dist), 2)
-        entry_dt = entry_date or datetime.now().date().isoformat()
+            unit_cost = fill_price * 1.003
+            target_shares = int(allocated / unit_cost)
+            spendable = min(allocated, cash_bal * 0.995)
+            shares = int(spendable / unit_cost)
+            if shares <= 0:
+                alerts = self.state.setdefault("capital_alerts", [])
+                alerts.append({
+                    "status": "INSUFFICIENT_CAPITAL",
+                    "symbol": symbol,
+                    "target_shares": max(1, target_shares),
+                    "affordable_shares": 0,
+                    "needed_cash": round(unit_cost, 2),
+                    "available_cash": round(spendable, 2),
+                    "reason": f"Insufficient capital for 1 share of {symbol} (need ₹{unit_cost:.2f}, avail ₹{spendable:.2f})",
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                })
+                self.state["capital_alerts"] = alerts[-20:]
+                # Expire unfillable entry at deadline so it never blocks the symbol permanently
+                if "deadline" in str(reason).lower():
+                    pending_list.pop(target_idx)
+                    self.state["pending_mc_entries"] = pending_list
+                self.save_state()
+                return None
 
-        target_slot["symbol"] = symbol
-        target_slot["entry_date"] = entry_dt
-        target_slot["entry_price"] = round(fill_price, 2)
-        target_slot["ltp"] = round(fill_price, 2)
-        target_slot["current_shares"] = shares
-        target_slot["original_shares"] = shares
-        target_slot["peak_price"] = round(fill_price, 2)
-        target_slot["peak_gain"] = 0.0
-        target_slot["target_hit"] = False
-        target_slot["volatility_20d"] = vol
-        target_slot["stop_price"] = stop_px
-        target_slot["holding_bar"] = 0
-        target_slot["expiry_bar"] = self.holding_bars
+            if target_shares > 0 and shares < target_shares:
+                alerts = self.state.setdefault("capital_alerts", [])
+                alerts.append({
+                    "status": "PARTIALLY_INSUFFICIENT",
+                    "symbol": symbol,
+                    "target_shares": target_shares,
+                    "affordable_shares": shares,
+                    "needed_cash": round(target_shares * unit_cost, 2),
+                    "available_cash": round(spendable, 2),
+                    "reason": f"Partial fill for {symbol}: {shares}/{target_shares} shares due to available capital",
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                })
+                self.state["capital_alerts"] = alerts[-20:]
 
-        spent = shares * fill_price * 1.003
-        self.state["cash_balance"] = max(0.0, cash_bal - spent)
-        pending_list.pop(target_idx)
-        self.state["pending_mc_entries"] = pending_list
-        self.save_state()
+            vol = float(pending.get("volatility_20d") or 0.025)
+            stop_dist = (
+                min(self.vol_stop_max, max(self.vol_stop_min, self.vol_stop_mult * vol))
+                if self.use_vol_adaptive_stop
+                else self.stop_loss_threshold
+            )
+            stop_px = round(fill_price * (1.0 - stop_dist), 2)
+            entry_dt = entry_date or datetime.now().date().isoformat()
 
-        return {
-            "action": "BUY_MC_ENTRY",
-            "slot_id": target_slot["slot_id"],
-            "symbol": symbol,
-            "shares": shares,
-            "price": round(fill_price, 2),
-            "stop_price": stop_px,
-            "cash_allocated": round(spendable, 2),
-            "reason": reason,
-        }
+            target_slot["symbol"] = symbol
+            target_slot["entry_date"] = entry_dt
+            target_slot["entry_price"] = round(fill_price, 2)
+            target_slot["ltp"] = round(fill_price, 2)
+            target_slot["current_shares"] = shares
+            target_slot["original_shares"] = shares
+            target_slot["peak_price"] = round(fill_price, 2)
+            target_slot["peak_gain"] = 0.0
+            target_slot["target_hit"] = False
+            target_slot["volatility_20d"] = vol
+            target_slot["stop_price"] = stop_px
+            target_slot["holding_bar"] = 0
+            target_slot["expiry_bar"] = self.holding_bars
+
+            spent = shares * unit_cost
+            self.state["cash_balance"] = max(0.0, cash_bal - spent)
+            pending_list.pop(target_idx)
+            self.state["pending_mc_entries"] = pending_list
+            self.save_state()
+
+            return {
+                "action": "BUY_MC_ENTRY",
+                "slot_id": target_slot["slot_id"],
+                "symbol": symbol,
+                "shares": shares,
+                "price": round(fill_price, 2),
+                "stop_price": stop_px,
+                "cash_allocated": round(spendable, 2),
+                "reason": reason,
+            }
 
     def execute_mc_exit(
         self,
