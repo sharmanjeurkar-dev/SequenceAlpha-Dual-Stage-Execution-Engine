@@ -250,8 +250,12 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("use_dynamic_sizing", True),      # Pillar 1: Dynamic inverse-volatility sizing
         ("use_sharpe_ranking", False),     # Raw high-conviction p50 sorting captures top momentum leaders
         ("enable_kill_switch", True),      # Hybrid: Mid-week emergency cut
-        ("kill_switch_threshold", 0.040),  # 4.0% flat stop loss (best overall: 72.43% CAGR, 2.76 Sharpe, 3.50% Avg DD)
-        ("use_vol_adaptive_stop", False),  # Exact 4.0% flat SL paired with 8.5% Target 1 (1:2.12 R:R)
+        ("kill_switch_threshold", 0.040),  # 4.0% max stop-loss cap paired with 8.5% Target 1
+        ("use_pivot_support_stop", True),  # Tighter of 4.0% SL or Nearest Causal Pivot Support - 0.5% (floor 1.5%)
+        ("pivot_support_buffer", 0.005),   # 0.5% buffer below nearest causal pivot low
+        ("pivot_support_floor", 0.015),    # 1.5% minimum stop floor to avoid intraday noise
+        ("pivot_support_lookback", 20),    # 20 prior daily bars for causal pivot low scan
+        ("use_vol_adaptive_stop", False),  # Exact 4.0% cap / pivot support SL paired with 8.5% Target 1
         ("vol_stop_min", 0.040),           # 4.0% minimum stop floor for steady stocks
         ("vol_stop_max", 0.065),           # 6.5% maximum stop cap for volatile stocks
         ("vol_stop_mult", 1.8),            # 1.8x daily volatility multiplier
@@ -355,6 +359,46 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
 
         return {d: sizes_by_name.get(d._name, equal_pct) for d in picks}
 
+    def _compute_pivot_support_stop_dist(self, d, entry_price: float) -> float:
+        """
+        Strictly causal nearest pivot-low support stop distance:
+        min(kill_switch_threshold, max(pivot_support_floor, 1 - (support * (1 - buffer)) / entry_price))
+        """
+        cap = self.p.kill_switch_threshold
+        avail = len(d.low)
+        if avail < 5 or entry_price <= 0:
+            return cap
+
+        lb = min(self.p.pivot_support_lookback, avail - 1)
+        prior_lows = [
+            float(d.low[-i])
+            for i in range(1, lb + 1)
+            if not math.isnan(d.low[-i]) and d.low[-i] > 0
+        ]
+        if not prior_lows:
+            return cap
+
+        pivots = []
+        for k in range(1, len(prior_lows) - 1):
+            if prior_lows[k] <= prior_lows[k - 1] and prior_lows[k] <= prior_lows[k + 1]:
+                if prior_lows[k] < entry_price * (1.0 - 0.005):
+                    pivots.append(prior_lows[k])
+
+        support_px = None
+        if pivots:
+            support_px = max(pivots)
+        else:
+            cand = min(prior_lows[: min(10, len(prior_lows))])
+            if cand < entry_price:
+                support_px = cand
+
+        if support_px is None:
+            return cap
+
+        stop_px = support_px * (1.0 - self.p.pivot_support_buffer)
+        dist = 1.0 - (stop_px / entry_price)
+        return min(cap, max(self.p.pivot_support_floor, dist))
+
     def next(self):
         self.bar_count += 1
         dt = self.data.datetime.date(0)
@@ -374,7 +418,9 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
                             s["entry_price"] = pos.price
                             s["peak_price"] = max(pos.price, d.high[0])
                             s["volatility"] = compute_feed_volatility(d)
-                            if self.p.use_vol_adaptive_stop:
+                            if self.p.use_pivot_support_stop:
+                                stop_dist = self._compute_pivot_support_stop_dist(d, s["entry_price"])
+                            elif self.p.use_vol_adaptive_stop:
                                 stop_dist = min(
                                     self.p.vol_stop_max,
                                     max(
