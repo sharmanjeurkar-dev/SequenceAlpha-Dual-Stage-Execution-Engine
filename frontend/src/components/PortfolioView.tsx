@@ -394,6 +394,11 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
               </span>
               <span>
                 Cash Reserve: <strong className="tabular-mono text-[var(--text-primary)]">{formatInr(metrics.active.cash)}</strong> ({metrics.active.cashPct.toFixed(1)}%)
+                {(activeBundle as any)?.last_live_data_ts && (
+                  <span className="ml-2 inline-flex items-center tabular-mono text-[11px] px-1.5 py-0.5 rounded-[4px] bg-[var(--tint-success)] text-[var(--status-success)] border border-[#B8DEC6]">
+                    Live Data: {String((activeBundle as any).last_live_data_ts).slice(11, 19)} IST
+                  </span>
+                )}
               </span>
             </div>
             <div className="h-2 w-full bg-[var(--bg-surface-muted)] rounded-[2px] overflow-hidden">
@@ -402,6 +407,39 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                 className="h-full bg-[var(--accent-primary)] transition-all duration-300"
               />
             </div>
+          </div>
+        </section>
+      )}
+
+      {/* Capital Sufficiency Alerts (Insufficient / Partially Insufficient Capital) */}
+      {accountMode !== 'compare' && Array.isArray((activeBundle as any)?.capital_alerts) && (activeBundle as any).capital_alerts.length > 0 && (
+        <section aria-label="Capital sufficiency alerts" className="surface-card p-4 space-y-2 border-l-4 border-[var(--status-warning)]">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
+              Capital Sufficiency Alerts ({(activeBundle as any).capital_alerts.length})
+            </h2>
+          </div>
+          <div className="space-y-1.5">
+            {(activeBundle as any).capital_alerts.slice(-5).reverse().map((al: any, idx: number) => {
+              const isFull = al.status === 'INSUFFICIENT_CAPITAL';
+              return (
+                <div
+                  key={`${al.symbol}-${al.timestamp}-${idx}`}
+                  className={`flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 rounded-[4px] border ${
+                    isFull
+                      ? 'bg-[#FDF2F2] text-[#9B1C1C] border-[#F8B4B4]'
+                      : 'bg-[var(--tint-warning)] text-[var(--status-warning)] border-[#E6CEA8]'
+                  }`}
+                >
+                  <span className="font-medium">
+                    {isFull ? 'Insufficient Capital' : `Partially Insufficient Capital (${al.affordable_shares}/${al.target_shares} shares)`} — {cleanSymbol(al.symbol)}
+                  </span>
+                  <span className="tabular-mono text-[11px] opacity-90">
+                    {al.reason} · {String(al.timestamp || '').slice(11, 19)}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
@@ -458,7 +496,18 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                       {formatInr(p.allocated_cash, 0)}
                     </td>
                     <td className="py-2.5 px-3 text-right tabular-mono">
-                      {p.last_p_wait !== null ? formatInr(p.last_p_wait) : 'Pending 09:15'}
+                      {p.last_p_wait !== null ? (
+                        <span>
+                          {formatInr(p.last_p_wait)}
+                          {(p as any).last_p_wait_ts ? (
+                            <span className="ml-1 text-[10px] text-[var(--text-secondary)]">
+                              ({String((p as any).last_p_wait_ts).slice(11, 16)})
+                            </span>
+                          ) : null}
+                        </span>
+                      ) : (
+                        'Pending 09:15'
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-right tabular-mono">
                       {p.streak}/2

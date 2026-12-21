@@ -662,11 +662,15 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
         )}
       </div>
 
-      {/* Explicit Empty / Absent State (e.g., Account/Symbol without 5m MC or unheld stock for Exit MC) */}
-      {!activeMc || !activeMc.available ? (
+      {/* Explicit Empty / Absent State (e.g., Account/Symbol without 5m MC, missing intraday data, or unheld stock for Exit MC) */}
+      {!activeMc || !activeMc.available || (activeMc as any).has_intraday_data === false ? (
         <div className="bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] rounded-[4px] p-4 text-xs text-[var(--text-secondary)] space-y-1">
           <div className="font-medium text-[var(--text-primary)]">
-            {selectedMode === 'entry' ? 'Entry Monte Carlo not active' : 'Exit Monte Carlo not active'}
+            {(activeMc as any)?.has_intraday_data === false
+              ? 'No Intraday Data Available'
+              : selectedMode === 'entry'
+              ? 'Entry Monte Carlo not active'
+              : 'Exit Monte Carlo not active'}
           </div>
           <p>{activeMc?.reason || 'Simulation inputs are not available for this symbol and account.'}</p>
         </div>
@@ -715,7 +719,10 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
             <div className="tabular-mono flex flex-wrap items-center gap-3 text-[var(--text-primary)]">
               <span>Mean {formatInr(activeMc.f_mean)}</span>
               <span>CVaR {formatInr(activeMc.cvar)}</span>
-              <span>P_wait {formatInr(activeMc.p_wait)}</span>
+              <span>
+                P_wait {formatInr(activeMc.p_wait)}
+                {(activeMc as any).last_p_wait_ts ? ` @ ${String((activeMc as any).last_p_wait_ts).slice(11, 16)} IST` : ''}
+              </span>
               {activeMc.is_bps !== undefined && (
                 <span>
                   IS {activeMc.is_bps >= 0 ? '+' : ''}
