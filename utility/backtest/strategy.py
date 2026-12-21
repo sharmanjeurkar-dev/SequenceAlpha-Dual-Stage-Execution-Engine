@@ -306,17 +306,27 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         } for _ in range(self.p.total_positions)]
         self.quarantined = {}  # data -> expiry_bar
         self._largemidcap_symbols = set()
-        if self.p.enable_largemidcap_only and self.p.largemidcap_csv_path:
+        if self.p.enable_largemidcap_only:
             csv_path = self.p.largemidcap_csv_path
+            if not csv_path:
+                raise ValueError("enable_largemidcap_only=True requires a valid largemidcap_csv_path.")
             if not os.path.isabs(csv_path) and not os.path.isfile(csv_path):
                 repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
                 csv_path = os.path.join(repo_root, csv_path)
-            if os.path.isfile(csv_path):
-                lm_df = pd.read_csv(csv_path)
-                if "Symbol" in lm_df.columns:
-                    self._largemidcap_symbols = set(
-                        lm_df["Symbol"].astype(str).str.strip().tolist()
-                    )
+            if not os.path.isfile(csv_path):
+                raise FileNotFoundError(
+                    f"LargeMidcap universe CSV not found at '{csv_path}' while enable_largemidcap_only=True."
+                )
+            lm_df = pd.read_csv(csv_path)
+            if "Symbol" not in lm_df.columns:
+                raise ValueError(f"LargeMidcap universe CSV '{csv_path}' is missing required 'Symbol' column.")
+            self._largemidcap_symbols = {
+                s for s in lm_df["Symbol"].dropna().astype(str).str.strip().tolist() if s
+            }
+            if not self._largemidcap_symbols:
+                raise ValueError(
+                    f"LargeMidcap universe CSV '{csv_path}' loaded 0 symbols while enable_largemidcap_only=True."
+                )
 
     def compute_cohort_sizes(self, picks, budget_pct):
         """
@@ -571,8 +581,13 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
                             if close_px < sma20:
                                 continue
 
-                    if self.p.enable_largemidcap_only and self._largemidcap_symbols:
-                        core_sym = str(d._name).split(":")[-1].split("-")[0].strip()
+                    if self.p.enable_largemidcap_only:
+                        raw_sym = str(d._name).split(":")[-1].strip()
+                        core_sym = (
+                            raw_sym.rsplit("-", 1)[0]
+                            if "-" in raw_sym and raw_sym.rsplit("-", 1)[1] in {"EQ", "BE", "BZ", "SM", "ST", "BL"}
+                            else raw_sym
+                        )
                         if core_sym not in self._largemidcap_symbols:
                             continue
 
