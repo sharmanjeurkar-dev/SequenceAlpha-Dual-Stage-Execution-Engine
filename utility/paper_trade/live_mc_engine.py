@@ -85,6 +85,7 @@ def _compute_live_entry_inputs(
         "vwap": current_price,
         "vol_surge_ratio": 1.0,
         "day_open": current_price,
+        "has_intraday_data": False,
     }
 
     hist_df = None
@@ -115,6 +116,14 @@ def _compute_live_entry_inputs(
             return fallback
         last_row = feat.iloc[-1]
         last_date = feat.index[-1].date()
+        # Require a current-session 5m candle before using live VWAP/RVOL confirmation features
+        target_session_date = (
+            live_5m_df.index[-1].date()
+            if (live_5m_df is not None and not live_5m_df.empty)
+            else datetime.now().date()
+        )
+        if last_date != target_session_date:
+            return fallback
         session_df = feat[feat.index.date == last_date]
         day_open = float(session_df["Open"].iloc[0]) if not session_df.empty else current_price
 
@@ -138,6 +147,7 @@ def _compute_live_entry_inputs(
             "vwap": vwap_val,
             "vol_surge_ratio": rvol_val,
             "day_open": day_open if day_open > 0 else current_price,
+            "has_intraday_data": True,
         }
     except Exception:
         return fallback
@@ -172,7 +182,8 @@ def evaluate_pending_entries_step(
         microsecond=0,
     )
     secs_left = (deadline_dt - now_dt).total_seconds()
-    m_rem = max(0, int(secs_left // 300))
+    is_deadline = now_dt >= deadline_dt
+    m_rem = 0 if is_deadline else max(1, int(math.ceil(secs_left / 300.0)))
     K = max(1, int(alpha * n_simulations))
 
     executed_orders: List[dict] = []
@@ -198,8 +209,9 @@ def evaluate_pending_entries_step(
         day_open = feats["day_open"]
         now_iso = now_dt.strftime("%Y-%m-%d %H:%M:%S")
         pending["last_eval_time"] = now_iso
+        pending["has_intraday_data"] = bool(feats.get("has_intraday_data", False))
 
-        if m_rem == 0:
+        if is_deadline:
             is_bps = ((p_t * 1.0005 - day_open) / day_open * 10000.0) if day_open > 0 else 0.0
             reason = f"BUY_NOW: 10:45 MC deadline hit (IS {is_bps:+.1f} bps)"
             pending["last_signal"] = reason
@@ -219,6 +231,7 @@ def evaluate_pending_entries_step(
             sigma_t=feats["sigma_5m"],
         )
         pending["last_p_wait"] = round(float(p_wait), 2)
+        pending["last_p_wait_ts"] = now_iso
         pending["last_f_mean"] = round(float(f_mean), 2)
         pending["last_cvar"] = round(float(cvar), 2)
         pending["last_mu"] = round(float(feats["mu_5m"]), 6)
