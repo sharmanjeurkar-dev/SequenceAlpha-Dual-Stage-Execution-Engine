@@ -847,11 +847,31 @@ def run_morning_mc_entry_evaluation() -> dict:
     if not pend_syms:
         return {"account_1": [], "account_2": []}
 
-    current_prices, _ = _resolve_prices_and_vols(pend_syms)
+    # Fetch fresh current-session live quotes only (never fall back to historical Close for morning fills)
+    missing = {
+        sym for sym in pend_syms
+        if sym and (sym not in live_pool_bar or live_pool_bar[sym].get("ltp") is None or float(live_pool_bar[sym]["ltp"]) <= 0)
+    }
+    if missing:
+        fetch_live_quotes_for_symbols(missing)
+
+    live_snapshot = get_live_prices_snapshot()
+    now_dt = datetime.now()
+    # Require a verified current-session live quote AND pass execution-time circuit/spread tradability guard
+    live_tradable_prices = {
+        sym: float(live_snapshot[sym])
+        for sym in pend_syms
+        if sym in live_snapshot and float(live_snapshot[sym]) > 0 and is_tradable_at_rebalance(sym)
+    }
+    if live_tradable_prices:
+        ts_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        for acc in (dual_engine.account_1, dual_engine.account_2):
+            acc.mgr.state["last_live_data_ts"] = ts_str
+
     live_5m = _fetch_today_5m_bars(pend_syms)
     fills = dual_engine.execute_morning_mc_entries(
-        current_prices=current_prices,
-        now_dt=datetime.now(),
+        current_prices=live_tradable_prices,
+        now_dt=now_dt,
         live_5m_bars=live_5m,
     )
     if fills.get("account_1") or fills.get("account_2"):
