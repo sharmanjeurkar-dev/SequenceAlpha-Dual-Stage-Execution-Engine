@@ -732,6 +732,18 @@ def load_candidates_and_run_1450_rebalance() -> dict:
         c for c in candidates_5y
         if c[0] in current_prices and current_prices[c[0]] > 0 and is_tradable_at_rebalance(c[0])
     ]
+    # Dynamic Universe Toggle: default LargeMidcap 250 only unless include_smallcaps is toggled ON
+    dual_engine.account_1.mgr.sync_state_from_disk()
+    include_smallcaps = bool(dual_engine.account_1.mgr.state.get("include_smallcaps", False))
+    if not include_smallcaps:
+        lm_csv = os.path.join(PROJECT_ROOT, "Data", "cache", "nifty_largemidcap250.csv")
+        if os.path.isfile(lm_csv):
+            lm_syms = set(pd.read_csv(lm_csv)["Symbol"].dropna().astype(str).str.strip().tolist())
+            def _core_sym(s: str) -> str:
+                raw = str(s).split(":")[-1].strip()
+                return raw.rsplit("-", 1)[0] if "-" in raw and raw.rsplit("-", 1)[1] in {"EQ", "BE", "BZ", "SM", "ST", "BL"} else raw
+            valid_candidates_5y = [c for c in valid_candidates_5y if _core_sym(c[0]) in lm_syms]
+
     valid_candidates_10y = [
         c for c in candidates_10y
         if c[0] in current_prices and current_prices[c[0]] > 0 and is_tradable_at_rebalance(c[0])
@@ -891,6 +903,19 @@ def run_live_1535_daily_audit() -> dict:
     active_syms = dual_engine.get_active_symbols()
     current_prices, _ = _resolve_prices_and_vols(active_syms)
     summary = dual_engine.audit_daily_summary(current_prices=current_prices)
+    # Auto-sync daily results & Top-5 shortlist to Google Sheets (non-fatal)
+    try:
+        import subprocess
+        sync_script = os.path.join(PROJECT_ROOT, "Executables", "sync_results_to_gsheet.py")
+        if os.path.isfile(sync_script):
+            subprocess.run(
+                [sys.executable, sync_script],
+                cwd=PROJECT_ROOT,
+                timeout=90,
+                check=False,
+            )
+    except Exception as e:
+        print(f"[WARN] 15:35 Google Sheet auto-sync skipped: {e}")
     return summary
 
 

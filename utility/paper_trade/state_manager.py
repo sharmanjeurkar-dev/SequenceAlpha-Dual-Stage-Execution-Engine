@@ -87,7 +87,8 @@ class PortfolioStateManager:
             ],
             "quarantine": {},  # symbol -> remaining_bars
             "pending_mc_entries": [],  # shortlisted candidates awaiting morning MC entry
-            "capital_alerts": [],  # INSUFFICIENT_CAPITAL / PARTIALLY_INSUFFICIENT alerts for dashboard
+            "capital_alerts": [],  # INSUFFICIENT_CAPITAL / PARTIALLY_INSUFFICIENT / BEAR_RESERVE_ACTIVE alerts
+            "include_smallcaps": False,  # False = Nifty LargeMidcap 250 only; True = Full 691 Universe
         }
 
     def load_state(self) -> dict:
@@ -434,7 +435,14 @@ class PortfolioStateManager:
         weights = [iv / tot_inv for iv in inv_vols]
 
         if defer_entries_to_mc:
-            pending_queue = list(self.state.get("pending_mc_entries", []))
+            # Prune stale or zero-budget pending entries from prior sessions
+            pending_queue = [
+                p for p in self.state.get("pending_mc_entries", [])
+                if isinstance(p, dict)
+                and str(p.get("shortlisted_date") or "") >= today_iso
+                and float(p.get("allocated_cash") or 0.0) > 0
+            ]
+            alerts = self.state.setdefault("capital_alerts", [])
             for i, s in enumerate(slots_to_fill):
                 if i < len(chosen_picks):
                     sym = chosen_picks[i]
@@ -443,6 +451,27 @@ class PortfolioStateManager:
                         continue
                     vol = volatilities.get(sym, 0.025)
                     stock_cash = cohort_budget * weights[i]
+                    unit_cost = float(price) * 1.003
+                    if stock_cash < unit_cost:
+                        is_bear_block = bool(is_bear_regime and total_available < cash_reserve)
+                        status_code = "BEAR_RESERVE_ACTIVE" if is_bear_block else "INSUFFICIENT_CAPITAL"
+                        reason_txt = (
+                            f"Bear Regime (50% Cash Reserve): skipped {sym} "
+                            f"(Cash ₹{total_available:,.0f} < Reserve ₹{cash_reserve:,.0f})"
+                            if is_bear_block
+                            else f"Insufficient capital to queue {sym} (need ₹{unit_cost:,.2f}, budget ₹{stock_cash:,.2f})"
+                        )
+                        alerts.append({
+                            "status": status_code,
+                            "symbol": sym,
+                            "target_shares": 1,
+                            "affordable_shares": 0,
+                            "needed_cash": round(unit_cost, 2),
+                            "available_cash": round(float(stock_cash), 2),
+                            "reason": reason_txt,
+                            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        })
+                        continue
                     score_v, skew_v = chosen_meta.get(sym, (0.0, 0.0))
                     pending_item = {
                         "symbol": sym,
@@ -460,6 +489,7 @@ class PortfolioStateManager:
                         "status": "PENDING",
                     }
                     pending_queue.append(pending_item)
+            self.state["capital_alerts"] = alerts[-20:]
             self.state["pending_mc_entries"] = pending_queue
             self.save_state()
             return exit_orders, buy_orders

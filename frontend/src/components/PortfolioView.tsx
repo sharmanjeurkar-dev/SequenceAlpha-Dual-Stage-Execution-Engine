@@ -392,13 +392,38 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
               <span>
                 Deployed Equity: <strong className="tabular-mono text-[var(--text-primary)]">{formatInr(metrics.active.deployed)}</strong> ({metrics.active.deployedPct.toFixed(1)}%)
               </span>
-              <span>
-                Cash Reserve: <strong className="tabular-mono text-[var(--text-primary)]">{formatInr(metrics.active.cash)}</strong> ({metrics.active.cashPct.toFixed(1)}%)
+              <span className="flex flex-wrap items-center gap-2">
+                <span>
+                  Cash Reserve: <strong className="tabular-mono text-[var(--text-primary)]">{formatInr(metrics.active.cash)}</strong> ({metrics.active.cashPct.toFixed(1)}%)
+                </span>
                 {(activeBundle as any)?.last_live_data_ts && (
-                  <span className="ml-2 inline-flex items-center tabular-mono text-[11px] px-1.5 py-0.5 rounded-[4px] bg-[var(--tint-success)] text-[var(--status-success)] border border-[#B8DEC6]">
+                  <span className="inline-flex items-center tabular-mono text-[11px] px-1.5 py-0.5 rounded-[4px] bg-[var(--tint-success)] text-[var(--status-success)] border border-[#B8DEC6]">
                     Live Data: {String((activeBundle as any).last_live_data_ts).slice(11, 19)} IST
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextVal = !Boolean((activeBundle as any)?.include_smallcaps);
+                    try {
+                      await fetch('http://localhost:8765/api/settings/universe', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ include_smallcaps: nextVal }),
+                      });
+                    } catch {
+                      // ignore network error
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-[4px] border font-medium transition-colors ${
+                    (activeBundle as any)?.include_smallcaps
+                      ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6]'
+                      : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-control)]'
+                  }`}
+                  title="Toggle Small Caps (ON = Full 691 Universe, OFF = Nifty LargeMidcap 250 only)"
+                >
+                  <span>Small Caps: {(activeBundle as any)?.include_smallcaps ? 'ON (Full 691)' : 'OFF (Large+Mid 250)'}</span>
+                </button>
               </span>
             </div>
             <div className="h-2 w-full bg-[var(--bg-surface-muted)] rounded-[2px] overflow-hidden">
@@ -432,7 +457,12 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                   }`}
                 >
                   <span className="font-medium">
-                    {isFull ? 'Insufficient Capital' : `Partially Insufficient Capital (${al.affordable_shares}/${al.target_shares} shares)`} — {cleanSymbol(al.symbol)}
+                    {al.status === 'BEAR_RESERVE_ACTIVE'
+                      ? 'Bear Regime (50% Cash Reserve)'
+                      : isFull
+                      ? 'Insufficient Capital'
+                      : `Partially Insufficient Capital (${al.affordable_shares}/${al.target_shares} shares)`}{' '}
+                    — {cleanSymbol(al.symbol)}
                   </span>
                   <span className="tabular-mono text-[11px] opacity-90">
                     {al.reason} · {String(al.timestamp || '').slice(11, 19)}
