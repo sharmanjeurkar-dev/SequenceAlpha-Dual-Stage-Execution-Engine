@@ -195,6 +195,8 @@ def run_backtest(
     hygiene_min_price=20.0,
     hygiene_min_turnover=1e7,
     hygiene_skip_circuit_lock=False,
+    enable_largemidcap_only=True,
+    largemidcap_csv_path="Data/cache/nifty_largemidcap250.csv",
     cash_buffer=0.15,
     bear_cash_buffer=0.50,
 ):
@@ -277,6 +279,8 @@ def run_backtest(
         use_vol_adaptive_stop=use_vol_adaptive_stop,
         enforce_strict_horizon=enforce_strict_horizon,
         enable_realistic_gap_fill=enable_realistic_gap_fill,
+        enable_largemidcap_only=enable_largemidcap_only,
+        largemidcap_csv_path=largemidcap_csv_path,
         verbose=verbose,
     )
     if min_score is not None:

@@ -158,6 +158,10 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
     return (activeBundle?.slots || []).filter((s) => Boolean(s.symbol));
   }, [activeBundle?.slots]);
 
+  const pendingMcEntries = useMemo(() => {
+    return activeBundle?.pending_mc_entries || [];
+  }, [activeBundle?.pending_mc_entries]);
+
   return (
     <div className="space-y-6">
       {/* Page Header */}
@@ -388,8 +392,38 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
               <span>
                 Deployed Equity: <strong className="tabular-mono text-[var(--text-primary)]">{formatInr(metrics.active.deployed)}</strong> ({metrics.active.deployedPct.toFixed(1)}%)
               </span>
-              <span>
-                Cash Reserve: <strong className="tabular-mono text-[var(--text-primary)]">{formatInr(metrics.active.cash)}</strong> ({metrics.active.cashPct.toFixed(1)}%)
+              <span className="flex flex-wrap items-center gap-2">
+                <span>
+                  Cash Reserve: <strong className="tabular-mono text-[var(--text-primary)]">{formatInr(metrics.active.cash)}</strong> ({metrics.active.cashPct.toFixed(1)}%)
+                </span>
+                {(activeBundle as any)?.last_live_data_ts && (
+                  <span className="inline-flex items-center tabular-mono text-[11px] px-1.5 py-0.5 rounded-[4px] bg-[var(--tint-success)] text-[var(--status-success)] border border-[#B8DEC6]">
+                    Live Data: {String((activeBundle as any).last_live_data_ts).slice(11, 19)} IST
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextVal = !Boolean((activeBundle as any)?.include_smallcaps);
+                    try {
+                      await fetch(`${API_BASE}/api/settings/universe`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ include_smallcaps: nextVal }),
+                      });
+                    } catch {
+                      // ignore network error
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-[4px] border font-medium transition-colors ${
+                    (activeBundle as any)?.include_smallcaps
+                      ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6]'
+                      : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-control)]'
+                  }`}
+                  title="Toggle Small Caps (ON = Full 691 Universe, OFF = Nifty LargeMidcap 250 only)"
+                >
+                  <span>Small Caps: {(activeBundle as any)?.include_smallcaps ? 'ON (Full 691)' : 'OFF (Large+Mid 250)'}</span>
+                </button>
               </span>
             </div>
             <div className="h-2 w-full bg-[var(--bg-surface-muted)] rounded-[2px] overflow-hidden">
@@ -398,6 +432,134 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                 className="h-full bg-[var(--accent-primary)] transition-all duration-300"
               />
             </div>
+          </div>
+        </section>
+      )}
+
+      {/* Capital Sufficiency Alerts (Collapsible) */}
+      {accountMode !== 'compare' && Array.isArray((activeBundle as any)?.capital_alerts) && (activeBundle as any).capital_alerts.length > 0 && (
+        <details className="surface-card p-3.5 border-l-4 border-[var(--status-warning)] group">
+          <summary className="flex items-center justify-between gap-2 cursor-pointer select-none list-none">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
+                Capital Sufficiency Alerts ({(activeBundle as any).capital_alerts.length})
+              </span>
+              <span className="tabular-mono text-[11px] text-[var(--text-secondary)]">
+                Latest: {cleanSymbol((activeBundle as any).capital_alerts[(activeBundle as any).capital_alerts.length - 1]?.symbol || '')}
+              </span>
+            </div>
+            <span className="text-[11px] font-medium text-[var(--text-secondary)] group-open:hidden">
+              Expand ▾
+            </span>
+            <span className="text-[11px] font-medium text-[var(--text-secondary)] hidden group-open:inline">
+              Collapse ▴
+            </span>
+          </summary>
+          <div className="mt-2.5 space-y-1.5">
+            {(activeBundle as any).capital_alerts.slice(-5).reverse().map((al: any, idx: number) => {
+              const isFull = al.status === 'INSUFFICIENT_CAPITAL';
+              return (
+                <div
+                  key={`${al.symbol}-${al.timestamp}-${idx}`}
+                  className={`flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 rounded-[4px] border ${
+                    isFull
+                      ? 'bg-[#FDF2F2] text-[#9B1C1C] border-[#F8B4B4]'
+                      : 'bg-[var(--tint-warning)] text-[var(--status-warning)] border-[#E6CEA8]'
+                  }`}
+                >
+                  <span className="font-medium">
+                    {al.status === 'BEAR_RESERVE_ACTIVE'
+                      ? 'Bear Regime Cash Reserve'
+                      : isFull
+                      ? 'Insufficient Capital'
+                      : `Partially Insufficient Capital (${al.affordable_shares}/${al.target_shares} shares)`}{' '}
+                    — {cleanSymbol(al.symbol)}
+                  </span>
+                  <span className="tabular-mono text-[11px] opacity-90">
+                    {al.reason} · {String(al.timestamp || '').slice(11, 19)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </details>
+      )}
+
+      {/* Pending Morning MC Entry Queue (Shortlisted at 14:50, Not Yet Bought) */}
+      {accountMode !== 'compare' && pendingMcEntries.length > 0 && (
+        <section aria-labelledby="pending-mc-heading" className="surface-card overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="pending-mc-heading" className="text-sm font-semibold text-[var(--text-primary)]">
+                Pending Morning MC Entry Queue ({pendingMcEntries.length})
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Shortlisted at EOD and queued for 09:15 to 10:45 IST Stage-1 Monte Carlo entry. Positions open and P&amp;L starts strictly from the morning MC fill price.
+              </p>
+            </div>
+            <span className="tabular-mono text-xs px-2 py-0.5 rounded-[4px] bg-[var(--tint-warning)] text-[var(--status-warning)] border border-[#E6CEA8] font-medium">
+              Awaiting Morning Fill
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
+                  <th className="py-2 px-4 font-medium">Symbol</th>
+                  <th className="py-2 px-3 font-medium">Shortlisted</th>
+                  <th className="py-2 px-3 font-medium text-right">Ref Price</th>
+                  <th className="py-2 px-3 font-medium text-right">Budget</th>
+                  <th className="py-2 px-3 font-medium text-right">Live P_wait</th>
+                  <th className="py-2 px-3 font-medium text-right">Streak</th>
+                  <th className="py-2 px-4 font-medium">MC Signal</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {pendingMcEntries.map((p) => (
+                  <tr key={p.symbol} className="hover:bg-[var(--bg-surface-muted)] transition-colors">
+                    <td className="py-2.5 px-4">
+                      <button
+                        type="button"
+                        onClick={() => onSelectSymbol(p.symbol)}
+                        className="font-semibold text-[var(--text-primary)] hover:underline"
+                      >
+                        {cleanSymbol(p.symbol)}
+                      </button>
+                    </td>
+                    <td className="py-2.5 px-3 tabular-mono text-[var(--text-secondary)]">
+                      {p.shortlisted_date}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono">
+                      {formatInr(p.shortlist_price)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono">
+                      {formatInr(p.allocated_cash, 0)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono">
+                      {p.last_p_wait !== null ? (
+                        <span>
+                          {formatInr(p.last_p_wait)}
+                          {(p as any).last_p_wait_ts ? (
+                            <span className="ml-1 text-[10px] text-[var(--text-secondary)]">
+                              ({String((p as any).last_p_wait_ts).slice(11, 16)})
+                            </span>
+                          ) : null}
+                        </span>
+                      ) : (
+                        'Pending 09:15'
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono">
+                      {p.streak}/2
+                    </td>
+                    <td className="py-2.5 px-4 tabular-mono text-[var(--text-secondary)]">
+                      {p.last_signal}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
       )}

@@ -863,11 +863,28 @@ def build_account_bundle(acc_id: int) -> dict:
 
     pv_now = float(state.get("portfolio_value", 1000000.0))
     today_str = datetime.now().strftime("%Y-%m-%d")
-    closed_today_pnl = sum(
-        float(t.get("net_pnl") or 0.0)
-        for t in trades_recent
-        if str(t.get("exit_date") or "") == today_str
-    )
+    live_quotes = state.get("live_quotes") or {}
+    closed_today_pnl = 0.0
+    for t in trades_recent:
+        if str(t.get("exit_date") or "") != today_str:
+            continue
+        if str(t.get("entry_date") or "") == today_str:
+            closed_today_pnl += float(t.get("net_pnl") or 0.0)
+        else:
+            sym = str(t.get("symbol") or "")
+            shares = float(t.get("shares") or 0.0)
+            exit_px = float(t.get("exit_price") or 0.0)
+            entry_px = float(t.get("entry_price") or 0.0)
+            prev_close = float((live_quotes.get(sym) or {}).get("prev_close_price") or 0.0)
+            if prev_close <= 0 and sym:
+                m = _get_symbol_parquet_metrics(sym, t.get("entry_date"), entry_px)
+                if m.get("last_date") and str(m["last_date"]) < today_str and float(m.get("latest_close") or 0.0) > 0:
+                    prev_close = float(m["latest_close"])
+                elif float(m.get("prev_close") or 0.0) > 0:
+                    prev_close = float(m["prev_close"])
+            if prev_close > 0 and exit_px > 0 and shares > 0:
+                exit_comm = float(t.get("total_commission") or 0.0) * 0.5
+                closed_today_pnl += (exit_px - prev_close) * shares - exit_comm
     open_day_pnl = float(state.get("open_day_pnl") or 0.0)
     total_day_pnl = round(open_day_pnl + closed_today_pnl, 2)
     prev_pv = pv_now - total_day_pnl
@@ -884,6 +901,10 @@ def build_account_bundle(acc_id: int) -> dict:
         "day_pnl": total_day_pnl,
         "day_pnl_pct": day_pnl_pct,
         "slots": state.get("slots", []),
+        "pending_mc_entries": state.get("pending_mc_entries", []),
+        "capital_alerts": state.get("capital_alerts", []),
+        "last_live_data_ts": state.get("last_live_data_ts"),
+        "include_smallcaps": _read_include_smallcaps(),
         "symbol_charts": load_active_symbol_charts(state),
         "quarantine": state.get("quarantine", {}),
         "daily_summary": daily_sum,
@@ -1183,6 +1204,43 @@ async def handle_action_logs(request):
     return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
 
 
+UNIVERSE_SETTINGS_PATH = os.path.join(BASE_DIR, "Data", "cache", "universe_settings.json")
+
+
+def _read_include_smallcaps() -> bool:
+    if os.path.isfile(UNIVERSE_SETTINGS_PATH):
+        try:
+            with open(UNIVERSE_SETTINGS_PATH, "r") as f:
+                return bool(json.load(f).get("include_smallcaps", False))
+        except Exception:
+            pass
+    return False
+
+
+async def handle_universe_toggle(request):
+    headers = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+    }
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=headers)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    include_sc = bool(body.get("include_smallcaps", False))
+    try:
+        os.makedirs(os.path.dirname(UNIVERSE_SETTINGS_PATH), exist_ok=True)
+        tmp = f"{UNIVERSE_SETTINGS_PATH}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({"include_smallcaps": include_sc, "updated_at": datetime.now().isoformat()}, f, indent=2)
+        os.replace(tmp, UNIVERSE_SETTINGS_PATH)
+        return web.json_response({"ok": True, "include_smallcaps": include_sc}, headers=headers)
+    except Exception as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500, headers=headers)
+
+
 async def init_app():
     app = web.Application()
     app.router.add_get("/ws", websocket_handler)
@@ -1200,6 +1258,8 @@ async def init_app():
     app.router.add_get("/api/symbol-analysis", handle_symbol_analysis)
     app.router.add_get("/api/candidates-funnel", handle_candidates_funnel)
     app.router.add_get("/api/action-logs", handle_action_logs)
+    app.router.add_post("/api/settings/universe", handle_universe_toggle)
+    app.router.add_options("/api/settings/universe", handle_universe_toggle)
 
     asyncio.create_task(periodic_state_broadcaster(app))
     return app

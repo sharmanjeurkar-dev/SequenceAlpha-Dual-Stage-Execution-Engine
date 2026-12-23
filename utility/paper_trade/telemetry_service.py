@@ -726,6 +726,8 @@ def _compute_intraday_and_mc(
     slot_info: dict[str, Any] | None,
     daily_vol_20d: float,
     latest_price: float,
+    pending_entry: dict[str, Any] | None = None,
+    live_quote: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Computes:
@@ -862,6 +864,7 @@ def _compute_intraday_and_mc(
                         mc_entry_payload = {
                             "available": True,
                             "mode": "entry",
+                            "is_live_queue": False,
                             "session_date": str(last_session_date),
                             "n_simulations": N,
                             "alpha": ALPHA,
@@ -888,6 +891,105 @@ def _compute_intraday_and_mc(
                         np.random.set_state(rng_state)
             except Exception as e:
                 intraday_payload["reason"] = f"Intraday feature computation error: {e}"
+
+    # If the symbol is actively queued in `pending_mc_entries`, anchor Entry MC
+    # directly to today's live evaluation state so the chart matches the live queue 1:1.
+    if isinstance(pending_entry, dict) and pending_entry.get("symbol"):
+        try:
+            now_dt = datetime.now()
+            eval_str = str(pending_entry.get("last_eval_time") or "").strip()
+            eval_dt = now_dt
+            if eval_str:
+                try:
+                    eval_dt = datetime.strptime(eval_str, "%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    eval_dt = now_dt
+
+            p_anchor = float(
+                pending_entry.get("last_ltp")
+                or (live_quote or {}).get("ltp")
+                or latest_price
+                or pending_entry.get("shortlist_price")
+                or 0.0
+            )
+            if p_anchor > 0:
+                day_open = float(
+                    pending_entry.get("day_open")
+                    or (live_quote or {}).get("open_price")
+                    or pending_entry.get("shortlist_price")
+                    or p_anchor
+                )
+                deadline_dt = eval_dt.replace(hour=10, minute=45, second=0, microsecond=0)
+                raw_m = pending_entry.get("last_m_rem")
+                if raw_m is not None:
+                    m_steps = max(4, min(18, int(raw_m)))
+                else:
+                    secs_left = max(0.0, (deadline_dt - eval_dt).total_seconds())
+                    m_steps = max(4, min(18, int(secs_left // 300) or 10))
+
+                vol_20d_eff = float(pending_entry.get("volatility_20d") or daily_vol_20d or 0.02)
+                mu_anchor = (
+                    float(pending_entry["last_mu"])
+                    if pending_entry.get("last_mu") is not None
+                    else float((p50_val / 5.0) / 75.0)
+                )
+                sig_anchor = (
+                    max(float(pending_entry["last_sigma"]), 0.0005)
+                    if pending_entry.get("last_sigma") is not None
+                    else max(float(vol_20d_eff / math.sqrt(75.0)), 0.0008)
+                )
+
+                p_w_live = pending_entry.get("last_p_wait")
+                f_m_live = pending_entry.get("last_f_mean")
+                cw_live = pending_entry.get("last_cvar")
+                if p_w_live is None or f_m_live is None or cw_live is None:
+                    rng_state = np.random.get_state()
+                    np.random.seed(42 + abs(hash(symbol)) % 10000)
+                    try:
+                        f_m_calc, p_w_calc, cw_calc = simulate_wait_price(
+                            N=10000, P_t=p_anchor, m=m_steps, W=0.50, K=1000, mu_t=mu_anchor, sigma_t=sig_anchor
+                        )
+                    finally:
+                        np.random.set_state(rng_state)
+                    f_m_live = float(f_m_calc) if f_m_live is None else float(f_m_live)
+                    p_w_live = float(p_w_calc) if p_w_live is None else float(p_w_live)
+                    cw_live = float(cw_calc) if cw_live is None else float(cw_live)
+
+                step_labels = [
+                    (eval_dt + pd.Timedelta(minutes=5 * k)).strftime("%H:%M")
+                    for k in range(m_steps + 1)
+                ]
+                is_bps = ((p_anchor * 1.0005 - day_open) / day_open * 10000.0) if day_open > 0 else 0.0
+                mc_entry_payload = {
+                    "available": True,
+                    "mode": "entry",
+                    "is_live_queue": True,
+                    "session_date": eval_dt.strftime("%Y-%m-%d"),
+                    "n_simulations": 10000,
+                    "alpha": 0.10,
+                    "weight": 0.50,
+                    "steps": int(m_steps),
+                    "anchor_time": step_labels[0],
+                    "decision_time": step_labels[0],
+                    "start_price": round(p_anchor, 2),
+                    "day_open": round(day_open, 2),
+                    "fill_price": round(p_anchor * 1.0005, 2),
+                    "is_bps": round(is_bps, 2),
+                    "mu": round(mu_anchor, 6),
+                    "sigma": round(sig_anchor, 6),
+                    "f_mean": round(float(f_m_live), 2),
+                    "p_wait": round(float(p_w_live), 2),
+                    "last_p_wait_ts": pending_entry.get("last_p_wait_ts") or pending_entry.get("last_eval_time"),
+                    "has_intraday_data": bool(pending_entry.get("has_intraday_data", True)),
+                    "cvar": round(float(cw_live), 2),
+                    "signal": str(pending_entry.get("last_signal") or "PENDING_MORNING_MC"),
+                    "streak": int(pending_entry.get("streak") or 0),
+                    "step_labels": step_labels,
+                    "realized_path": [round(p_anchor, 2)],
+                    "chosen_offset": 0,
+                }
+        except Exception as e:
+            print(f"[Telemetry] Live pending MC override failed for {symbol}: {e}")
 
     # Exit Monte Carlo (Active Holding or Candidate Horizon Projection)
     mc_exit_payload: dict[str, Any] = {
@@ -1058,18 +1160,32 @@ def build_symbol_analysis(
                     "label": f"Exit ₹{xp_t:.2f}",
                 })
 
+    pending_list = (
+        (state_dict or {}).get("pending_mc_entries", [])
+        if isinstance(state_dict, dict) and isinstance((state_dict or {}).get("pending_mc_entries"), list)
+        else []
+    )
+    pending_entry = next(
+        (p for p in pending_list if isinstance(p, dict) and p.get("symbol") == base["symbol"]),
+        None,
+    )
+
     mc_bundle = _compute_intraday_and_mc(
         symbol=base["symbol"],
         tft_info=base.get("tft"),
         slot_info=slot_info,
         daily_vol_20d=float(base.get("volatility_20d") or 0.02),
         latest_price=cur_ltp,
+        pending_entry=pending_entry,
+        live_quote=live_q,
     )
 
     out = {
         **base,
         "data_basis": "LIVE_AND_DAILY",
         "is_live_feed": is_live,
+        "last_live_data_ts": (state_dict or {}).get("last_live_data_ts") if isinstance(state_dict, dict) else None,
+        "capital_alerts": (state_dict or {}).get("capital_alerts", []) if isinstance(state_dict, dict) else [],
         "ltp": round(cur_ltp, 2),
         "slot": slot_info,
         "markers": markers,

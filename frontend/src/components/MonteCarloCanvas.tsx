@@ -39,13 +39,13 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
   const [selectedMode, setSelectedMode] = useState<'entry' | 'exit'>(isHeld ? 'exit' : 'entry');
   const [renderedCount, setRenderedCount] = useState<number>(0);
   const [resizeTick, setResizeTick] = useState<number>(0);
-  const [hoverStep, setHoverStep] = useState<number | null>(null);
-  const [hoverPriceY, setHoverPriceY] = useState<number | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const batchFrameRef = useRef<number | null>(null);
+  const overlayCursorRef = useRef<{ x: number; y: number } | null>(null);
+  const overlayRafRef = useRef<number | null>(null);
   const mcGeomRef = useRef<{
     steps: number;
     padL: number;
@@ -450,8 +450,9 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
     };
   }, [activeMc, resizeTick, selectedMode, symbol]);
 
-  // Draw TradingView-style crosshair + axis price/step tags + tooltip on lightweight overlay canvas
-  useEffect(() => {
+  // Draw smooth free-floating TradingView crosshair + axis price/step tags + tooltip on lightweight overlay canvas
+  const drawOverlay = useRef<() => void>(() => {});
+  drawOverlay.current = () => {
     const overlay = overlayCanvasRef.current;
     const container = containerRef.current;
     const geom = mcGeomRef.current;
@@ -468,7 +469,8 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, rect.width, rect.height);
 
-    if (!geom || hoverStep === null) return;
+    const cursor = overlayCursorRef.current;
+    if (!geom || !cursor) return;
     const { steps, padL, padT, plotW, plotH, minY, maxY, stepLabels, chosenPoints, realizedPath, pWait } = geom;
     const spanY = Math.max(maxY - minY, 0.01);
     const xOf = (s: number) => padL + (s / steps) * plotW;
@@ -477,53 +479,58 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
       return padT + plotH - ((clamped - minY) / spanY) * plotH;
     };
 
-    const sIdx = Math.max(0, Math.min(steps, hoverStep));
+    const cx = Math.max(padL, Math.min(padL + plotW, cursor.x));
+    const cy = Math.max(padT, Math.min(padT + plotH, cursor.y));
+    const drawX = Math.round(cx) + 0.5;
+    const drawY = Math.round(cy) + 0.5;
+
+    const ratio = (cx - padL) / Math.max(plotW, 1);
+    const sIdx = Math.max(0, Math.min(steps, Math.round(ratio * steps)));
     const chosenVal = chosenPoints[sIdx] ?? pWait;
     const realizedVal = sIdx < realizedPath.length ? realizedPath[sIdx] : null;
-    const hx = Math.round(xOf(sIdx)) + 0.5;
-    const hy = Math.round(hoverPriceY !== null ? Math.max(padT, Math.min(padT + plotH, hoverPriceY)) : yOf(chosenVal)) + 0.5;
-    const cursorPrice = maxY - ((hy - padT) / plotH) * spanY;
+    const cursorPrice = maxY - ((cy - padT) / plotH) * spanY;
 
-    // Crosshair lines
+    // Free-floating crosshair lines
     ctx.save();
-    ctx.strokeStyle = 'rgba(20, 20, 19, 0.50)';
+    ctx.strokeStyle = 'rgba(20, 20, 19, 0.45)';
     ctx.setLineDash([3, 3]);
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(hx, padT);
-    ctx.lineTo(hx, padT + plotH);
-    ctx.moveTo(padL, hy);
-    ctx.lineTo(padL + plotW, hy);
+    ctx.moveTo(drawX, padT);
+    ctx.lineTo(drawX, padT + plotH);
+    ctx.moveTo(padL, drawY);
+    ctx.lineTo(padL + plotW, drawY);
     ctx.stroke();
     ctx.restore();
 
-    // Dot on validated path at hovered step
-    const cy = yOf(chosenVal);
+    // Dot on validated path at nearest step
+    const dotX = xOf(sIdx);
+    const dotY = yOf(chosenVal);
     ctx.beginPath();
-    ctx.arc(hx, cy, 4, 0, Math.PI * 2);
+    ctx.arc(dotX, dotY, 4, 0, Math.PI * 2);
     ctx.fillStyle = '#1E7E48';
     ctx.fill();
     ctx.lineWidth = 1.5;
     ctx.strokeStyle = '#FFFFFF';
     ctx.stroke();
 
-    // TradingView Y-axis Price Tag
+    // TradingView Y-axis Price Tag (tracks exact cursor Y)
     ctx.font = '600 12px "JetBrains Mono", monospace';
     const yLbl = formatInr(cursorPrice, cursorPrice >= 10000 ? 0 : 2);
     const yTagW = Math.min(padL - 2, Math.max(54, ctx.measureText(yLbl).width + 10));
     const yTagH = 20;
-    const yTagTop = Math.max(padT, Math.min(padT + plotH - yTagH, hy - yTagH / 2));
+    const yTagTop = Math.max(padT, Math.min(padT + plotH - yTagH, cy - yTagH / 2));
     ctx.fillStyle = '#18181B';
     ctx.fillRect(padL - yTagW - 2, yTagTop, yTagW, yTagH);
     ctx.fillStyle = '#FFFFFF';
     ctx.textAlign = 'right';
     ctx.fillText(yLbl, padL - 6, yTagTop + 14);
 
-    // TradingView X-axis Step Tag
+    // TradingView X-axis Step Tag (smoothly tracks cursor X)
     const xLbl = stepLabels[sIdx] || `t+${sIdx}`;
     const xTagW = Math.max(52, ctx.measureText(xLbl).width + 14);
     const xTagH = 20;
-    const xTagLeft = Math.max(padL, Math.min(padL + plotW - xTagW, hx - xTagW / 2));
+    const xTagLeft = Math.max(padL, Math.min(padL + plotW - xTagW, cx - xTagW / 2));
     ctx.fillStyle = '#18181B';
     ctx.fillRect(xTagLeft, padT + plotH + 4, xTagW, xTagH);
     ctx.fillStyle = '#FFFFFF';
@@ -539,8 +546,8 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
     ctx.font = '12px "JetBrains Mono", monospace';
     const boxW = Math.max(...tipLines.map((l) => ctx.measureText(l.text).width)) + 18;
     const boxH = tipLines.length * 16 + 10;
-    const preferRight = hx + 12 + boxW <= padL + plotW;
-    const boxX = preferRight ? hx + 12 : Math.max(padL + 6, hx - 12 - boxW);
+    const preferRight = cx + 12 + boxW <= padL + plotW;
+    const boxX = preferRight ? cx + 12 : Math.max(padL + 6, cx - 12 - boxW);
     const boxY = Math.max(padT + 4, Math.min(padT + plotH - boxH - 4, cy - boxH / 2));
 
     ctx.fillStyle = '#FFFFFF';
@@ -555,17 +562,34 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
       ctx.textAlign = 'left';
       ctx.fillText(ln.text, boxX + 9, boxY + 16 + idx * 16);
     });
-  }, [hoverPriceY, hoverStep, renderedCount]);
+  };
+
+  useEffect(() => {
+    drawOverlay.current();
+  }, [renderedCount, resizeTick, selectedMode, symbol]);
+
+  useEffect(() => {
+    return () => {
+      if (overlayRafRef.current !== null) {
+        window.cancelAnimationFrame(overlayRafRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleOverlayDraw = () => {
+    if (overlayRafRef.current !== null) return;
+    overlayRafRef.current = window.requestAnimationFrame(() => {
+      overlayRafRef.current = null;
+      drawOverlay.current();
+    });
+  };
 
   const handleOverlayPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const geom = mcGeomRef.current;
     const overlay = overlayCanvasRef.current;
-    if (!geom || !overlay) return;
+    if (!overlay || !mcGeomRef.current) return;
     const rect = overlay.getBoundingClientRect();
-    const relX = e.clientX - rect.left - geom.padL;
-    const ratio = Math.max(0, Math.min(1, relX / Math.max(geom.plotW, 1)));
-    setHoverStep(Math.round(ratio * geom.steps));
-    setHoverPriceY(e.clientY - rect.top);
+    overlayCursorRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    scheduleOverlayDraw();
   };
 
   const signalText = activeMc?.signal || 'Unavailable';
@@ -575,21 +599,21 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
   return (
     <div className="surface-card p-3.5 space-y-2.5">
       {/* Compact Header & Mode Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] whitespace-nowrap">
             Monte Carlo Minimax Simulation
           </h3>
           <div
             role="group"
             aria-label="Monte Carlo stage mode"
-            className="inline-flex bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] rounded-[4px] p-0.5"
+            className="inline-flex shrink-0 bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] rounded-[4px] p-0.5"
           >
             <button
               type="button"
               aria-pressed={selectedMode === 'entry'}
               onClick={() => setSelectedMode('entry')}
-              className={`h-6 px-2 rounded-[3px] text-xs font-medium ${
+              className={`inline-flex items-center h-7 px-2.5 rounded-[3px] text-xs font-medium whitespace-nowrap ${
                 selectedMode === 'entry'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-control)]'
                   : 'text-[var(--text-secondary)]'
@@ -601,7 +625,7 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
               type="button"
               aria-pressed={selectedMode === 'exit'}
               onClick={() => setSelectedMode('exit')}
-              className={`h-6 px-2 rounded-[3px] text-xs font-medium ${
+              className={`inline-flex items-center h-7 px-2.5 rounded-[3px] text-xs font-medium whitespace-nowrap ${
                 selectedMode === 'exit'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-control)]'
                   : 'text-[var(--text-secondary)]'
@@ -613,23 +637,40 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
         </div>
 
         {activeMc?.available && (
-          <span
-            className={`tabular-mono text-xs px-2 py-0.5 rounded-[4px] border font-medium ${
-              isActionSignal
-                ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6]'
-                : 'bg-[var(--tint-warning)] text-[var(--status-warning)] border-[#E6CEA8]'
-            }`}
-          >
-            {signalText}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {activeMc.session_date && (
+              <span
+                className={`inline-flex items-center tabular-mono text-xs px-2 py-0.5 rounded-[4px] border whitespace-nowrap shrink-0 ${
+                  activeMc.is_live_queue
+                    ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6] font-medium'
+                    : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                }`}
+              >
+                {activeMc.is_live_queue ? `Live · ${activeMc.session_date}` : `Replay · ${activeMc.session_date}`}
+              </span>
+            )}
+            <span
+              className={`inline-flex items-center tabular-mono text-xs px-2 py-0.5 rounded-[4px] border font-medium ${
+                isActionSignal
+                  ? 'bg-[var(--tint-success)] text-[var(--status-success)] border-[#B8DEC6]'
+                  : 'bg-[var(--tint-warning)] text-[var(--status-warning)] border-[#E6CEA8]'
+              }`}
+            >
+              {signalText}
+            </span>
+          </div>
         )}
       </div>
 
-      {/* Explicit Empty / Absent State (e.g., Account/Symbol without 5m MC or unheld stock for Exit MC) */}
-      {!activeMc || !activeMc.available ? (
+      {/* Explicit Empty / Absent State (e.g., Account/Symbol without 5m MC, missing intraday data, or unheld stock for Exit MC) */}
+      {!activeMc || !activeMc.available || (activeMc as any).has_intraday_data === false ? (
         <div className="bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] rounded-[4px] p-4 text-xs text-[var(--text-secondary)] space-y-1">
           <div className="font-medium text-[var(--text-primary)]">
-            {selectedMode === 'entry' ? 'Entry Monte Carlo not active' : 'Exit Monte Carlo not active'}
+            {(activeMc as any)?.has_intraday_data === false
+              ? 'No Intraday Data Available'
+              : selectedMode === 'entry'
+              ? 'Entry Monte Carlo not active'
+              : 'Exit Monte Carlo not active'}
           </div>
           <p>{activeMc?.reason || 'Simulation inputs are not available for this symbol and account.'}</p>
         </div>
@@ -651,8 +692,8 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
               onPointerMove={handleOverlayPointer}
               onPointerDown={handleOverlayPointer}
               onPointerLeave={() => {
-                setHoverStep(null);
-                setHoverPriceY(null);
+                overlayCursorRef.current = null;
+                scheduleOverlayDraw();
               }}
               className="absolute inset-0 w-full h-full block cursor-crosshair"
             />
@@ -678,7 +719,10 @@ export const MonteCarloCanvas: React.FC<MonteCarloCanvasProps> = ({
             <div className="tabular-mono flex flex-wrap items-center gap-3 text-[var(--text-primary)]">
               <span>Mean {formatInr(activeMc.f_mean)}</span>
               <span>CVaR {formatInr(activeMc.cvar)}</span>
-              <span>P_wait {formatInr(activeMc.p_wait)}</span>
+              <span>
+                P_wait {formatInr(activeMc.p_wait)}
+                {(activeMc as any).last_p_wait_ts ? ` @ ${String((activeMc as any).last_p_wait_ts).slice(11, 16)} IST` : ''}
+              </span>
               {activeMc.is_bps !== undefined && (
                 <span>
                   IS {activeMc.is_bps >= 0 ? '+' : ''}

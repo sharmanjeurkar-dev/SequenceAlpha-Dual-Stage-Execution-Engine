@@ -3,6 +3,7 @@ Cross-Sectional Top-N Rebalancing Strategy for Backtrader using TFT Alpha Scores
 """
 
 import math
+import os
 import numpy as np
 import backtrader as bt
 import pandas as pd
@@ -249,13 +250,17 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("use_dynamic_sizing", True),      # Pillar 1: Dynamic inverse-volatility sizing
         ("use_sharpe_ranking", False),     # Raw high-conviction p50 sorting captures top momentum leaders
         ("enable_kill_switch", True),      # Hybrid: Mid-week emergency cut
-        ("kill_switch_threshold", 0.045),  # 4.5% flat loss stop floor
-        ("use_vol_adaptive_stop", True),   # Clamped Volatility-Adaptive Stop Loss: clip(1.8 * vol_20d, 4.0%, 6.5%)
+        ("kill_switch_threshold", 0.040),  # 4.0% max stop-loss cap paired with 8.5% Target 1
+        ("use_pivot_support_stop", True),  # Tighter of 4.0% SL or Nearest Causal Pivot Support - 0.5% (floor 1.5%)
+        ("pivot_support_buffer", 0.005),   # 0.5% buffer below nearest causal pivot low
+        ("pivot_support_floor", 0.015),    # 1.5% minimum stop floor to avoid intraday noise
+        ("pivot_support_lookback", 20),    # 20 prior daily bars for causal pivot low scan
+        ("use_vol_adaptive_stop", False),  # Exact 4.0% cap / pivot support SL paired with 8.5% Target 1
         ("vol_stop_min", 0.040),           # 4.0% minimum stop floor for steady stocks
         ("vol_stop_max", 0.065),           # 6.5% maximum stop cap for volatile stocks
         ("vol_stop_mult", 1.8),            # 1.8x daily volatility multiplier
         ("enable_partial_profit", True),   # 50% profit booking at Target 1
-        ("target_profit_threshold", 0.06), # Target 1 = +6.0% peak gain
+        ("target_profit_threshold", 0.085), # Target 1 = +8.5% peak gain (1:2.12 R:R vs 4.0% SL)
         ("partial_exit_ratio", 0.50),      # Book 50% shares
         ("enable_break_even_stop", True),  # Ratchet stop to Break-Even upon Target 1
         ("break_even_buffer", 0.010),      # +1.0% net Break-Even price floor
@@ -280,6 +285,8 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
         ("hygiene_min_price", 20.0),           # Minimum ₹20 price floor
         ("hygiene_min_turnover", 1e7),         # Minimum ₹1 Cr 20D average daily rupee turnover
         ("hygiene_skip_circuit_lock", False),  # Optional: skip candidates whose prior daily bar had High == Low
+        ("enable_largemidcap_only", True),     # Universe filter: restrict to NSE Nifty LargeMidcap 250 (exclude Small Caps)
+        ("largemidcap_csv_path", "Data/cache/nifty_largemidcap250.csv"),
         ("verbose", False),
     )
 
@@ -298,6 +305,28 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
             "peak_gain": 0.0,
         } for _ in range(self.p.total_positions)]
         self.quarantined = {}  # data -> expiry_bar
+        self._largemidcap_symbols = set()
+        if self.p.enable_largemidcap_only:
+            csv_path = self.p.largemidcap_csv_path
+            if not csv_path:
+                raise ValueError("enable_largemidcap_only=True requires a valid largemidcap_csv_path.")
+            if not os.path.isabs(csv_path) and not os.path.isfile(csv_path):
+                repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+                csv_path = os.path.join(repo_root, csv_path)
+            if not os.path.isfile(csv_path):
+                raise FileNotFoundError(
+                    f"LargeMidcap universe CSV not found at '{csv_path}' while enable_largemidcap_only=True."
+                )
+            lm_df = pd.read_csv(csv_path)
+            if "Symbol" not in lm_df.columns:
+                raise ValueError(f"LargeMidcap universe CSV '{csv_path}' is missing required 'Symbol' column.")
+            self._largemidcap_symbols = {
+                s for s in lm_df["Symbol"].dropna().astype(str).str.strip().tolist() if s
+            }
+            if not self._largemidcap_symbols:
+                raise ValueError(
+                    f"LargeMidcap universe CSV '{csv_path}' loaded 0 symbols while enable_largemidcap_only=True."
+                )
 
     def compute_cohort_sizes(self, picks, budget_pct):
         """
@@ -340,6 +369,46 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
 
         return {d: sizes_by_name.get(d._name, equal_pct) for d in picks}
 
+    def _compute_pivot_support_stop_dist(self, d, entry_price: float) -> float:
+        """
+        Strictly causal nearest pivot-low support stop distance:
+        min(kill_switch_threshold, max(pivot_support_floor, 1 - (support * (1 - buffer)) / entry_price))
+        """
+        cap = self.p.kill_switch_threshold
+        avail = len(d.low)
+        if avail < 5 or entry_price <= 0:
+            return cap
+
+        lb = min(self.p.pivot_support_lookback, avail - 1)
+        prior_lows = [
+            float(d.low[-i])
+            for i in range(1, lb + 1)
+            if not math.isnan(d.low[-i]) and d.low[-i] > 0
+        ]
+        if not prior_lows:
+            return cap
+
+        pivots = []
+        for k in range(1, len(prior_lows) - 1):
+            if prior_lows[k] <= prior_lows[k - 1] and prior_lows[k] <= prior_lows[k + 1]:
+                if prior_lows[k] < entry_price * (1.0 - 0.005):
+                    pivots.append(prior_lows[k])
+
+        support_px = None
+        if pivots:
+            support_px = max(pivots)
+        else:
+            cand = min(prior_lows[: min(10, len(prior_lows))])
+            if cand < entry_price:
+                support_px = cand
+
+        if support_px is None:
+            return cap
+
+        stop_px = support_px * (1.0 - self.p.pivot_support_buffer)
+        dist = 1.0 - (stop_px / entry_price)
+        return min(cap, max(self.p.pivot_support_floor, dist))
+
     def next(self):
         self.bar_count += 1
         dt = self.data.datetime.date(0)
@@ -359,7 +428,9 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
                             s["entry_price"] = pos.price
                             s["peak_price"] = max(pos.price, d.high[0])
                             s["volatility"] = compute_feed_volatility(d)
-                            if self.p.use_vol_adaptive_stop:
+                            if self.p.use_pivot_support_stop:
+                                stop_dist = self._compute_pivot_support_stop_dist(d, s["entry_price"])
+                            elif self.p.use_vol_adaptive_stop:
                                 stop_dist = min(
                                     self.p.vol_stop_max,
                                     max(
@@ -509,6 +580,16 @@ class TFTRollingCohortsStrategy(TFTTopNStrategy):
                             sma20 = float(np.mean(d.close.get(size=hist_len)))
                             if close_px < sma20:
                                 continue
+
+                    if self.p.enable_largemidcap_only:
+                        raw_sym = str(d._name).split(":")[-1].strip()
+                        core_sym = (
+                            raw_sym.rsplit("-", 1)[0]
+                            if "-" in raw_sym and raw_sym.rsplit("-", 1)[1] in {"EQ", "BE", "BZ", "SM", "ST", "BL"}
+                            else raw_sym
+                        )
+                        if core_sym not in self._largemidcap_symbols:
+                            continue
 
                     if self.p.enable_hygiene_gate:
                         if self.p.hygiene_eq_only and not str(d._name).endswith("-EQ"):

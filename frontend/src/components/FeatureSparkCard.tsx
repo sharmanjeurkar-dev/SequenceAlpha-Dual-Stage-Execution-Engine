@@ -10,6 +10,7 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
   const [expanded, setExpanded] = useState(false);
   const [panBack, setPanBack] = useState(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [cursorPct, setCursorPct] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (!expanded) return;
@@ -35,8 +36,10 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
   const handlePointer = (e: React.PointerEvent<HTMLDivElement>) => {
     if (visible.length < 2) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(rect.width, 1)));
-    setHoverIdx(Math.round(ratio * (visible.length - 1)));
+    const ratioX = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(rect.width, 1)));
+    const ratioY = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(rect.height, 1)));
+    setCursorPct({ x: ratioX * 100, y: ratioY * 100 });
+    setHoverIdx(Math.round(ratioX * (visible.length - 1)));
   };
 
   const renderInteractiveChart = (height: number, showGrid: boolean) => {
@@ -71,16 +74,21 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
     const zeroInBounds = minV < 0 && maxV > 0;
     const zeroY = zeroInBounds ? yOf(0) : null;
 
-    const hx = hoverIdx !== null && visible[hoverIdx] ? xOf(hoverIdx) : null;
-    const hy = hoverIdx !== null && visible[hoverIdx] ? yOf(visible[hoverIdx].value) : null;
-    const hxPct = hx !== null ? (hx / w) * 100 : null;
-    const hyPct = hy !== null ? (hy / h) * 100 : null;
+    const ptX = hoverIdx !== null && visible[hoverIdx] ? xOf(hoverIdx) : null;
+    const ptY = hoverIdx !== null && visible[hoverIdx] ? yOf(visible[hoverIdx].value) : null;
+    const ptXPct = ptX !== null ? (ptX / w) * 100 : null;
+    const ptYPct = ptY !== null ? (ptY / h) * 100 : null;
+    const cxSvg = cursorPct !== null ? (cursorPct.x / 100) * w : null;
+    const cySvg = cursorPct !== null ? (cursorPct.y / 100) * h : null;
 
     return (
       <div
         onPointerMove={handlePointer}
         onPointerDown={handlePointer}
-        onPointerLeave={() => setHoverIdx(null)}
+        onPointerLeave={() => {
+          setHoverIdx(null);
+          setCursorPct(null);
+        }}
         className="relative w-full h-full cursor-crosshair select-none"
       >
         <svg
@@ -120,12 +128,12 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
             strokeWidth={showGrid ? '1.8' : '1.5'}
             points={coords.join(' ')}
           />
-          {hx !== null && hy !== null && (
+          {cxSvg !== null && cySvg !== null && (
             <>
               <line
-                x1={hx}
+                x1={cxSvg}
                 y1={0}
-                x2={hx}
+                x2={cxSvg}
                 y2={h}
                 stroke="#575652"
                 strokeDasharray="2 2"
@@ -133,9 +141,9 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
               />
               <line
                 x1={0}
-                y1={hy}
+                y1={cySvg}
                 x2={w}
-                y2={hy}
+                y2={cySvg}
                 stroke="#575652"
                 strokeDasharray="2 2"
                 strokeWidth="1"
@@ -145,19 +153,19 @@ export const FeatureSparkCard: React.FC<FeatureSparkCardProps> = ({ feature }) =
         </svg>
 
         {/* TradingView-style active dot + value/date badge on hover */}
-        {hoveredPoint && hxPct !== null && hyPct !== null && (
+        {hoveredPoint && ptXPct !== null && ptYPct !== null && (
           <>
             <span
               style={{
-                left: `${hxPct}%`,
-                top: `${hyPct}%`,
+                left: `${ptXPct}%`,
+                top: `${ptYPct}%`,
               }}
               className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-[var(--accent-signal)] border border-white"
             />
             <div
               style={{
-                left: hxPct > 55 ? '6px' : 'auto',
-                right: hxPct > 55 ? 'auto' : '6px',
+                left: (cursorPct?.x ?? ptXPct) > 55 ? '6px' : 'auto',
+                right: (cursorPct?.x ?? ptXPct) > 55 ? 'auto' : '6px',
                 top: '4px',
               }}
               className="pointer-events-none absolute px-1.5 py-0.5 rounded-[3px] bg-[var(--accent-primary)] text-[var(--text-inverse)] tabular-mono text-xs leading-tight"
