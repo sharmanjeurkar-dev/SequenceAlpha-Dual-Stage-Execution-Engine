@@ -606,7 +606,7 @@ class DualPaperTradingEngine:
             upside_skews=None,  # Account 2 does not use skew filter
             is_bear_regime=is_bear_regime,
             sim_date=sim_date,
-            defer_entries_to_mc=defer_entries_to_mc,
+            defer_entries_to_mc=False,  # Account 2 uses rank scores (not return forecasts); keep outside Stage-1 MC
         )
 
         try:

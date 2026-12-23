@@ -724,13 +724,24 @@ def load_candidates_and_run_1450_rebalance() -> dict:
             include_smallcaps = False
     if not include_smallcaps:
         lm_csv = os.path.join(BASE_DIR, "Data", "cache", "nifty_largemidcap250.csv")
-        if os.path.isfile(lm_csv):
-            lm_syms = set(pd.read_csv(lm_csv)["Symbol"].dropna().astype(str).str.strip().tolist())
+        try:
+            if not os.path.isfile(lm_csv):
+                raise FileNotFoundError(f"Missing LargeMidcap universe file: {lm_csv}")
+            lm_df = pd.read_csv(lm_csv)
+            if "Symbol" not in lm_df.columns:
+                raise ValueError(f"LargeMidcap CSV '{lm_csv}' missing required 'Symbol' column")
+            lm_syms = {s for s in lm_df["Symbol"].dropna().astype(str).str.strip().tolist() if s}
+            if not lm_syms:
+                raise ValueError(f"LargeMidcap CSV '{lm_csv}' loaded 0 symbols")
             def _core_sym(s: str) -> str:
                 raw = str(s).split(":")[-1].strip()
                 return raw.rsplit("-", 1)[0] if "-" in raw and raw.rsplit("-", 1)[1] in {"EQ", "BE", "BZ", "SM", "ST", "BL"} else raw
             candidates_5y = [c for c in candidates_5y if _core_sym(c[0]) in lm_syms]
             candidates_10y = [c for c in candidates_10y if _core_sym(c[0]) in lm_syms]
+        except Exception as e:
+            print(f"[14:50 Rebalance] ERROR loading LargeMidcap universe ({e}). Failing closed for new entries; existing exits will still run.")
+            candidates_5y = []
+            candidates_10y = []
 
     # Resolve verified live Fyers prices and volatilities for active slots + top candidates across both accounts
     active_syms = dual_engine.get_active_symbols()
