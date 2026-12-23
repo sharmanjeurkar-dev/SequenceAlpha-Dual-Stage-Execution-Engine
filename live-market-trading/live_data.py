@@ -736,7 +736,7 @@ def load_candidates_and_run_1450_rebalance() -> dict:
     dual_engine.account_1.mgr.sync_state_from_disk()
     include_smallcaps = bool(dual_engine.account_1.mgr.state.get("include_smallcaps", False))
     if not include_smallcaps:
-        lm_csv = os.path.join(PROJECT_ROOT, "Data", "cache", "nifty_largemidcap250.csv")
+        lm_csv = os.path.join(BASE_DIR, "Data", "cache", "nifty_largemidcap250.csv")
         if os.path.isfile(lm_csv):
             lm_syms = set(pd.read_csv(lm_csv)["Symbol"].dropna().astype(str).str.strip().tolist())
             def _core_sym(s: str) -> str:
@@ -906,11 +906,11 @@ def run_live_1535_daily_audit() -> dict:
     # Auto-sync daily results & Top-5 shortlist to Google Sheets (non-fatal)
     try:
         import subprocess
-        sync_script = os.path.join(PROJECT_ROOT, "Executables", "sync_results_to_gsheet.py")
+        sync_script = os.path.join(BASE_DIR, "Executables", "sync_results_to_gsheet.py")
         if os.path.isfile(sync_script):
             subprocess.run(
                 [sys.executable, sync_script],
-                cwd=PROJECT_ROOT,
+                cwd=BASE_DIR,
                 timeout=90,
                 check=False,
             )

@@ -406,7 +406,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                   onClick={async () => {
                     const nextVal = !Boolean((activeBundle as any)?.include_smallcaps);
                     try {
-                      await fetch('http://localhost:8765/api/settings/universe', {
+                      await fetch(`${API_BASE}/api/settings/universe`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ include_smallcaps: nextVal }),
@@ -469,7 +469,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                 >
                   <span className="font-medium">
                     {al.status === 'BEAR_RESERVE_ACTIVE'
-                      ? 'Bear Regime (50% Cash Reserve)'
+                      ? 'Bear Regime Cash Reserve'
                       : isFull
                       ? 'Insufficient Capital'
                       : `Partially Insufficient Capital (${al.affordable_shares}/${al.target_shares} shares)`}{' '}

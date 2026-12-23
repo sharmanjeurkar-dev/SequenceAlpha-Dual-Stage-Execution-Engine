@@ -455,8 +455,9 @@ class PortfolioStateManager:
                     if stock_cash < unit_cost:
                         is_bear_block = bool(is_bear_regime and total_available < cash_reserve)
                         status_code = "BEAR_RESERVE_ACTIVE" if is_bear_block else "INSUFFICIENT_CAPITAL"
+                        reserve_pct = int(round(effective_cash_buffer * 100))
                         reason_txt = (
-                            f"Bear Regime (50% Cash Reserve): skipped {sym} "
+                            f"Bear Regime ({reserve_pct}% Cash Reserve): skipped {sym} "
                             f"(Cash ₹{total_available:,.0f} < Reserve ₹{cash_reserve:,.0f})"
                             if is_bear_block
                             else f"Insufficient capital to queue {sym} (need ₹{unit_cost:,.2f}, budget ₹{stock_cash:,.2f})"
@@ -649,13 +650,16 @@ class PortfolioStateManager:
             stop_px = round(fill_price * (1.0 - stop_dist), 2)
             entry_dt = entry_date or datetime.now().date().isoformat()
 
+            exec_px = round(fill_price * 1.0005, 2)
+            gross_val = shares * exec_px
+            buy_comm = round(gross_val * (0.001 + 0.00015 + (0.0000307 + 0.000001) * 1.18), 2)
             target_slot["symbol"] = symbol
             target_slot["entry_date"] = entry_dt
-            target_slot["entry_price"] = round(fill_price, 2)
+            target_slot["entry_price"] = exec_px
             target_slot["ltp"] = round(fill_price, 2)
             target_slot["current_shares"] = shares
             target_slot["original_shares"] = shares
-            target_slot["peak_price"] = round(fill_price, 2)
+            target_slot["peak_price"] = exec_px
             target_slot["peak_gain"] = 0.0
             target_slot["target_hit"] = False
             target_slot["volatility_20d"] = vol
@@ -663,7 +667,7 @@ class PortfolioStateManager:
             target_slot["holding_bar"] = 0
             target_slot["expiry_bar"] = self.holding_bars
 
-            spent = shares * unit_cost
+            spent = gross_val + buy_comm
             self.state["cash_balance"] = max(0.0, cash_bal - spent)
             pending_list.pop(target_idx)
             self.state["pending_mc_entries"] = pending_list
@@ -699,7 +703,10 @@ class PortfolioStateManager:
         shares = int(target_slot["current_shares"])
         entry_px = float(target_slot.get("entry_price") or exit_price)
         entry_dt = target_slot.get("entry_date")
-        proceeds = shares * exit_price
+        exec_exit_px = round(exit_price * 0.9995, 2)
+        gross_proceeds = shares * exec_exit_px
+        sell_comm = round(gross_proceeds * (0.001 + (0.0000307 + 0.000001) * 1.18) + 15.93, 2)
+        proceeds = max(0.0, gross_proceeds - sell_comm)
         self.state["cash_balance"] = float(self.state.get("cash_balance", 0.0)) + proceeds
 
         ret = (exit_price / entry_px) - 1.0 if entry_px > 0 else 0.0
