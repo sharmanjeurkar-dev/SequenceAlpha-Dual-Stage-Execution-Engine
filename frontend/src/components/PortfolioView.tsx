@@ -436,15 +436,26 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
         </section>
       )}
 
-      {/* Capital Sufficiency Alerts (Insufficient / Partially Insufficient Capital) */}
+      {/* Capital Sufficiency Alerts (Collapsible) */}
       {accountMode !== 'compare' && Array.isArray((activeBundle as any)?.capital_alerts) && (activeBundle as any).capital_alerts.length > 0 && (
-        <section aria-label="Capital sufficiency alerts" className="surface-card p-4 space-y-2 border-l-4 border-[var(--status-warning)]">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
-              Capital Sufficiency Alerts ({(activeBundle as any).capital_alerts.length})
-            </h2>
-          </div>
-          <div className="space-y-1.5">
+        <details className="surface-card p-3.5 border-l-4 border-[var(--status-warning)] group">
+          <summary className="flex items-center justify-between gap-2 cursor-pointer select-none list-none">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
+                Capital Sufficiency Alerts ({(activeBundle as any).capital_alerts.length})
+              </span>
+              <span className="tabular-mono text-[11px] text-[var(--text-secondary)]">
+                Latest: {cleanSymbol((activeBundle as any).capital_alerts[(activeBundle as any).capital_alerts.length - 1]?.symbol || '')}
+              </span>
+            </div>
+            <span className="text-[11px] font-medium text-[var(--text-secondary)] group-open:hidden">
+              Expand ▾
+            </span>
+            <span className="text-[11px] font-medium text-[var(--text-secondary)] hidden group-open:inline">
+              Collapse ▴
+            </span>
+          </summary>
+          <div className="mt-2.5 space-y-1.5">
             {(activeBundle as any).capital_alerts.slice(-5).reverse().map((al: any, idx: number) => {
               const isFull = al.status === 'INSUFFICIENT_CAPITAL';
               return (
@@ -471,7 +482,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
               );
             })}
           </div>
-        </section>
+        </details>
       )}
 
       {/* Pending Morning MC Entry Queue (Shortlisted at 14:50, Not Yet Bought) */}
