@@ -733,8 +733,14 @@ def load_candidates_and_run_1450_rebalance() -> dict:
         if c[0] in current_prices and current_prices[c[0]] > 0 and is_tradable_at_rebalance(c[0])
     ]
     # Dynamic Universe Toggle: default LargeMidcap 250 only unless include_smallcaps is toggled ON
-    dual_engine.account_1.mgr.sync_state_from_disk()
-    include_smallcaps = bool(dual_engine.account_1.mgr.state.get("include_smallcaps", False))
+    include_smallcaps = False
+    _univ_cfg = os.path.join(BASE_DIR, "Data", "cache", "universe_settings.json")
+    if os.path.isfile(_univ_cfg):
+        try:
+            with open(_univ_cfg, "r") as _f:
+                include_smallcaps = bool(json.load(_f).get("include_smallcaps", False))
+        except Exception:
+            include_smallcaps = False
     if not include_smallcaps:
         lm_csv = os.path.join(BASE_DIR, "Data", "cache", "nifty_largemidcap250.csv")
         if os.path.isfile(lm_csv):

@@ -904,7 +904,7 @@ def build_account_bundle(acc_id: int) -> dict:
         "pending_mc_entries": state.get("pending_mc_entries", []),
         "capital_alerts": state.get("capital_alerts", []),
         "last_live_data_ts": state.get("last_live_data_ts"),
-        "include_smallcaps": bool(state.get("include_smallcaps", False)),
+        "include_smallcaps": _read_include_smallcaps(),
         "symbol_charts": load_active_symbol_charts(state),
         "quarantine": state.get("quarantine", {}),
         "daily_summary": daily_sum,
@@ -1204,6 +1204,19 @@ async def handle_action_logs(request):
     return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
 
 
+UNIVERSE_SETTINGS_PATH = os.path.join(BASE_DIR, "Data", "cache", "universe_settings.json")
+
+
+def _read_include_smallcaps() -> bool:
+    if os.path.isfile(UNIVERSE_SETTINGS_PATH):
+        try:
+            with open(UNIVERSE_SETTINGS_PATH, "r") as f:
+                return bool(json.load(f).get("include_smallcaps", False))
+        except Exception:
+            pass
+    return False
+
+
 async def handle_universe_toggle(request):
     headers = {
         "Access-Control-Allow-Origin": "*",
@@ -1217,20 +1230,15 @@ async def handle_universe_toggle(request):
     except Exception:
         body = {}
     include_sc = bool(body.get("include_smallcaps", False))
-    for path in (STATE_ACC1_PATH, STATE_ACC2_PATH):
-        if os.path.exists(path):
-            try:
-                with open(path, "r") as f:
-                    st = json.load(f)
-                st["include_smallcaps"] = include_sc
-                st["last_updated"] = datetime.now().isoformat()
-                tmp = f"{path}.toggle.tmp"
-                with open(tmp, "w") as f:
-                    json.dump(st, f, indent=2)
-                os.replace(tmp, path)
-            except Exception:
-                pass
-    return web.json_response({"ok": True, "include_smallcaps": include_sc}, headers=headers)
+    try:
+        os.makedirs(os.path.dirname(UNIVERSE_SETTINGS_PATH), exist_ok=True)
+        tmp = f"{UNIVERSE_SETTINGS_PATH}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({"include_smallcaps": include_sc, "updated_at": datetime.now().isoformat()}, f, indent=2)
+        os.replace(tmp, UNIVERSE_SETTINGS_PATH)
+        return web.json_response({"ok": True, "include_smallcaps": include_sc}, headers=headers)
+    except Exception as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500, headers=headers)
 
 
 async def init_app():
