@@ -20,7 +20,7 @@ import pandas as pd
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, BASE_DIR)
 
-from utility.paper_trade.state_manager import PortfolioStateManager
+from utility.paper_trade.state_manager import PortfolioStateManager, calculate_statutory_costs as _calc_statutory_costs
 
 
 class PaperTradingEngine:
@@ -87,14 +87,9 @@ class PaperTradingEngine:
     def calculate_statutory_costs(self, turnover: float, is_buy: bool) -> float:
         """
         Calculates realistic NSE delivery commissions, STT, turnover charges, and GST.
+        Delegates to shared state_manager.calculate_statutory_costs for exact ledger parity.
         """
-        stt = turnover * 0.001  # 0.1% STT on both buy and sell
-        brokerage = min(20.0, turnover * 0.0003)  # 0.03% capped at ₹20
-        exch_turnover = turnover * 0.0000345
-        sebi_turnover = turnover * 0.000001
-        gst = (brokerage + exch_turnover) * 0.18
-        stamp = (turnover * 0.00015) if is_buy else 0.0
-        return round(stt + brokerage + exch_turnover + sebi_turnover + gst + stamp, 2)
+        return _calc_statutory_costs(turnover, is_buy=is_buy)
 
     def log_order(
         self,

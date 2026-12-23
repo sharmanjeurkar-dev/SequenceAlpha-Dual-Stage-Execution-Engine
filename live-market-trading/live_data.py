@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import threading
@@ -712,6 +713,25 @@ def load_candidates_and_run_1450_rebalance() -> dict:
     else:
         print(f"[14:50 Rebalance] 10Y predictions cache not found or empty at {CACHE_10Y_PATH}")
 
+    # Dynamic Universe Toggle: apply LargeMidcap 250 filter BEFORE top-30 quote retrieval
+    include_smallcaps = False
+    _univ_cfg = os.path.join(BASE_DIR, "Data", "cache", "universe_settings.json")
+    if os.path.isfile(_univ_cfg):
+        try:
+            with open(_univ_cfg, "r") as _f:
+                include_smallcaps = bool(json.load(_f).get("include_smallcaps", False))
+        except Exception:
+            include_smallcaps = False
+    if not include_smallcaps:
+        lm_csv = os.path.join(BASE_DIR, "Data", "cache", "nifty_largemidcap250.csv")
+        if os.path.isfile(lm_csv):
+            lm_syms = set(pd.read_csv(lm_csv)["Symbol"].dropna().astype(str).str.strip().tolist())
+            def _core_sym(s: str) -> str:
+                raw = str(s).split(":")[-1].strip()
+                return raw.rsplit("-", 1)[0] if "-" in raw and raw.rsplit("-", 1)[1] in {"EQ", "BE", "BZ", "SM", "ST", "BL"} else raw
+            candidates_5y = [c for c in candidates_5y if _core_sym(c[0]) in lm_syms]
+            candidates_10y = [c for c in candidates_10y if _core_sym(c[0]) in lm_syms]
+
     # Resolve verified live Fyers prices and volatilities for active slots + top candidates across both accounts
     active_syms = dual_engine.get_active_symbols()
     cand_syms = {c[0] for c in candidates_5y[:30]} | {c[0] for c in candidates_10y[:30]}
@@ -732,24 +752,6 @@ def load_candidates_and_run_1450_rebalance() -> dict:
         c for c in candidates_5y
         if c[0] in current_prices and current_prices[c[0]] > 0 and is_tradable_at_rebalance(c[0])
     ]
-    # Dynamic Universe Toggle: default LargeMidcap 250 only unless include_smallcaps is toggled ON
-    include_smallcaps = False
-    _univ_cfg = os.path.join(BASE_DIR, "Data", "cache", "universe_settings.json")
-    if os.path.isfile(_univ_cfg):
-        try:
-            with open(_univ_cfg, "r") as _f:
-                include_smallcaps = bool(json.load(_f).get("include_smallcaps", False))
-        except Exception:
-            include_smallcaps = False
-    if not include_smallcaps:
-        lm_csv = os.path.join(BASE_DIR, "Data", "cache", "nifty_largemidcap250.csv")
-        if os.path.isfile(lm_csv):
-            lm_syms = set(pd.read_csv(lm_csv)["Symbol"].dropna().astype(str).str.strip().tolist())
-            def _core_sym(s: str) -> str:
-                raw = str(s).split(":")[-1].strip()
-                return raw.rsplit("-", 1)[0] if "-" in raw and raw.rsplit("-", 1)[1] in {"EQ", "BE", "BZ", "SM", "ST", "BL"} else raw
-            valid_candidates_5y = [c for c in valid_candidates_5y if _core_sym(c[0]) in lm_syms]
-
     valid_candidates_10y = [
         c for c in candidates_10y
         if c[0] in current_prices and current_prices[c[0]] > 0 and is_tradable_at_rebalance(c[0])
@@ -865,21 +867,30 @@ def run_morning_mc_entry_evaluation() -> dict:
     if not pend_syms:
         return {"account_1": [], "account_2": []}
 
-    # Fetch fresh current-session live quotes only (never fall back to historical Close for morning fills)
-    missing = {
-        sym for sym in pend_syms
-        if sym and (sym not in live_pool_bar or live_pool_bar[sym].get("ltp") is None or float(live_pool_bar[sym]["ltp"]) <= 0)
-    }
+    now_dt = datetime.now()
+    today_str = now_dt.strftime("%Y-%m-%d")
+
+    def _has_today_quote(sym: str) -> bool:
+        bar = live_pool_bar.get(sym)
+        if not bar or bar.get("ltp") is None or float(bar["ltp"]) <= 0:
+            return False
+        upd = str(bar.get("updated_at") or "")
+        return upd.startswith(today_str)
+
+    # Fetch fresh current-session live quotes only (never reuse prior-session pooled ltp)
+    missing = {sym for sym in pend_syms if sym and not _has_today_quote(sym)}
     if missing:
         fetch_live_quotes_for_symbols(missing)
 
     live_snapshot = get_live_prices_snapshot()
-    now_dt = datetime.now()
     # Require a verified current-session live quote AND pass execution-time circuit/spread tradability guard
     live_tradable_prices = {
         sym: float(live_snapshot[sym])
         for sym in pend_syms
-        if sym in live_snapshot and float(live_snapshot[sym]) > 0 and is_tradable_at_rebalance(sym)
+        if sym in live_snapshot
+        and float(live_snapshot[sym]) > 0
+        and _has_today_quote(sym)
+        and is_tradable_at_rebalance(sym)
     }
     if live_tradable_prices:
         ts_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")

@@ -15,6 +15,20 @@ from typing import Any, Dict, List, Optional, Tuple
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
+def calculate_statutory_costs(turnover: float, is_buy: bool) -> float:
+    """
+    Shared NSE delivery statutory cost model (STT, brokerage, exchange, SEBI, GST, stamp duty).
+    Used identically by PortfolioStateManager and PaperTradingEngine.
+    """
+    stt = turnover * 0.001
+    brokerage = min(20.0, turnover * 0.0003)
+    exch_turnover = turnover * 0.0000345
+    sebi_turnover = turnover * 0.000001
+    gst = (brokerage + exch_turnover) * 0.18
+    stamp = (turnover * 0.00015) if is_buy else 0.0
+    return round(stt + brokerage + exch_turnover + sebi_turnover + gst + stamp, 2)
+
+
 class PortfolioStateManager:
     def __init__(
         self,
@@ -652,7 +666,7 @@ class PortfolioStateManager:
 
             exec_px = round(fill_price * 1.0005, 2)
             gross_val = shares * exec_px
-            buy_comm = round(gross_val * (0.001 + 0.00015 + (0.0000307 + 0.000001) * 1.18), 2)
+            buy_comm = calculate_statutory_costs(gross_val, is_buy=True)
             target_slot["symbol"] = symbol
             target_slot["entry_date"] = entry_dt
             target_slot["entry_price"] = exec_px
@@ -705,7 +719,7 @@ class PortfolioStateManager:
         entry_dt = target_slot.get("entry_date")
         exec_exit_px = round(exit_price * 0.9995, 2)
         gross_proceeds = shares * exec_exit_px
-        sell_comm = round(gross_proceeds * (0.001 + (0.0000307 + 0.000001) * 1.18) + 15.93, 2)
+        sell_comm = calculate_statutory_costs(gross_proceeds, is_buy=False)
         proceeds = max(0.0, gross_proceeds - sell_comm)
         self.state["cash_balance"] = float(self.state.get("cash_balance", 0.0)) + proceeds
 
