@@ -32,15 +32,23 @@ export function useEngineState(): EngineStateSnapshot {
 
   const fetchInitial = useCallback(async () => {
     try {
-      const [stateRes, dualRes] = await Promise.all([
+      const [stateResult, dualResult] = await Promise.allSettled([
         fetch(`${API_BASE}/api/state`),
         fetch(`${API_BASE}/api/dual-summary`),
       ]);
-      if (!stateRes.ok) {
-        throw new Error(`Backend state request failed (${stateRes.status})`);
+      if (stateResult.status !== 'fulfilled' || !stateResult.value.ok) {
+        const status = stateResult.status === 'fulfilled' ? stateResult.value.status : 'network';
+        throw new Error(`Backend state request failed (${status})`);
       }
-      const stateJson = await stateRes.json();
-      const dualJson = dualRes.ok ? await dualRes.json() : {};
+      const stateJson = await stateResult.value.json();
+      let dualJson: Record<string, unknown> = {};
+      if (dualResult.status === 'fulfilled' && dualResult.value.ok) {
+        try {
+          dualJson = await dualResult.value.json();
+        } catch {
+          dualJson = {};
+        }
+      }
 
       if (stateJson.account_1) setAccount1(stateJson.account_1);
       if (stateJson.account_2) setAccount2(stateJson.account_2);

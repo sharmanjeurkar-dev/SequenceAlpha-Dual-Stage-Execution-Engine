@@ -242,11 +242,10 @@ export const PriceLineChart: React.FC<PriceLineChartProps> = ({
       ctx.lineTo(padL + plotW, my);
       ctx.stroke();
 
-      // Match vertical dashed line if marker date falls inside visible bars
+      // Match vertical dashed line strictly by full YYYY-MM-DD session date
       if (m.date && (m.type === 'ENTRY' || m.type === 'EXIT')) {
-        const matchIdx = pts.findIndex(
-          (b) => b.time.startsWith(m.date) || (b.shortTime && m.date.endsWith(b.shortTime.slice(0, 2)))
-        );
+        const targetDate = String(m.date).slice(0, 10);
+        const matchIdx = pts.findIndex((b) => String(b.time).startsWith(targetDate));
         if (matchIdx >= 0) {
           const mx = Math.round(xOf(matchIdx)) + 0.5;
           ctx.beginPath();

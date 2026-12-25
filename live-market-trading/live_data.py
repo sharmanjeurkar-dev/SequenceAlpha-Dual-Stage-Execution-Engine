@@ -781,9 +781,26 @@ def load_candidates_and_run_1450_rebalance() -> dict:
         print(f"[Live Macro Gateway] Warning: Failed to evaluate live regime ({e}), defaulting to False")
         is_bear_regime = False
 
-    # Stage-2 Exit MC: evaluate early profit exits on active holdings before Day-5 rollover
+    # Stage-2 Exit MC: require fresh current-session live quotes (never liquidate on stale historical Close)
+    now_exit_dt = datetime.now()
+    today_exit_str = now_exit_dt.strftime("%Y-%m-%d")
+    live_exit_prices = {}
+    for sym in active_syms:
+        bar = live_pool_bar.get(sym)
+        if not bar or bar.get("ltp") is None or float(bar["ltp"]) <= 0:
+            continue
+        upd_str = str(bar.get("updated_at") or "")
+        if not upd_str.startswith(today_exit_str):
+            continue
+        try:
+            upd_dt = datetime.fromisoformat(upd_str.replace("Z", "+00:00")).replace(tzinfo=None)
+            if (now_exit_dt - upd_dt).total_seconds() <= 300:
+                live_exit_prices[sym] = float(bar["ltp"])
+        except Exception:
+            continue
+
     mc_exit_actions = dual_engine.execute_afternoon_mc_exits(
-        current_prices=current_prices,
+        current_prices=live_exit_prices,
         tft_quantiles_5y=tft_quantiles_5y,
         tft_quantiles_10y=tft_quantiles_10y,
     )
@@ -886,7 +903,13 @@ def run_morning_mc_entry_evaluation() -> dict:
         if not bar or bar.get("ltp") is None or float(bar["ltp"]) <= 0:
             return False
         upd = str(bar.get("updated_at") or "")
-        return upd.startswith(today_str)
+        if not upd.startswith(today_str):
+            return False
+        try:
+            upd_dt = datetime.fromisoformat(upd.replace("Z", "+00:00")).replace(tzinfo=None)
+            return (now_dt - upd_dt).total_seconds() <= 300
+        except Exception:
+            return False
 
     # Fetch fresh current-session live quotes only (never reuse prior-session pooled ltp)
     missing = {sym for sym in pend_syms if sym and not _has_today_quote(sym)}

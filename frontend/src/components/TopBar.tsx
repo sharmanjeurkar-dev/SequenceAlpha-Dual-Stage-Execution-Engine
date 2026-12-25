@@ -88,8 +88,6 @@ export const TopBar: React.FC<TopBarProps> = ({
             {(
               [
                 { id: '1', shortLabel: '5Y', fullLabel: '5Y Account' },
-                { id: '2', shortLabel: '10Y', fullLabel: '10Y Account' },
-                { id: 'compare', shortLabel: 'Dual', fullLabel: 'Compare' },
               ] as const
             ).map((acc) => {
               const active = accountMode === acc.id;
