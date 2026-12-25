@@ -802,7 +802,7 @@ def load_candidates_and_run_1450_rebalance() -> dict:
     mc_exit_actions = dual_engine.execute_afternoon_mc_exits(
         current_prices=live_exit_prices,
         tft_quantiles_5y=tft_quantiles_5y,
-        tft_quantiles_10y=tft_quantiles_10y,
+        tft_quantiles_10y={},  # Account 2 uses rank scores (not return forecasts); keep outside Stage-2 MC
     )
     if mc_exit_actions.get("account_1") or mc_exit_actions.get("account_2"):
         print(
