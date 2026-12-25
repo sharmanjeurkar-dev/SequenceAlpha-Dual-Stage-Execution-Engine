@@ -248,24 +248,33 @@ def run_live_inference(verbose: bool = True) -> Dict[str, pd.DataFrame]:
     preds_5y = predict_model_candidates(m5, feature_df, as_of_date=latest_date)
     preds_5y = preds_5y.sort_values(by="p50_returns_predicted", ascending=False).reset_index(drop=True)
 
-    # 3. 10Y National Model Inference
-    if verbose:
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] Loading 10Y National Model from {CKPT_10Y_PATH}...")
-    m10 = TemporalFusionTransformer.load_from_checkpoint(CKPT_10Y_PATH)
-    preds_10y = predict_model_candidates(m10, feature_df, as_of_date=latest_date)
-    preds_10y = preds_10y.sort_values(by="p50_returns_predicted", ascending=False).reset_index(drop=True)
-
-    # 4. Save Dedicated Latest Cache Files
+    # 3. Save Dedicated Latest Cache File (Account 1 — 5Y Champion)
     latest_5y_file = os.path.join(CACHE_DIR, "tft_live_inference_5y_latest.parquet")
-    latest_10y_file = os.path.join(CACHE_DIR, "tft_live_inference_10y_latest.parquet")
     preds_5y.to_parquet(latest_5y_file, index=False)
-    preds_10y.to_parquet(latest_10y_file, index=False)
 
-    # 5. Upsert into Primary Master Caches so live_data.py picks them up instantly
+    # 4. Upsert into Primary Master Cache so live_data.py picks it up instantly
     oos_5y_cache = os.path.join(CACHE_DIR, "tft_oos_predictions.parquet")
-    oos_10y_cache = os.path.join(CACHE_DIR, "tft_oos_predictions_10y_38folds.parquet")
     upsert_to_cache(preds_5y, oos_5y_cache)
-    upsert_to_cache(preds_10y, oos_10y_cache)
+
+    # 5. On-demand 5-min intraday prep for shortlisted live candidates (for next morning's 09:15-10:15 Entry MC)
+    qual_5y = preds_5y[(preds_5y["p50_returns_predicted"] > 0) & (preds_5y["upside_skew"] >= 1.25)]
+    selected_symbols = list(dict.fromkeys(qual_5y.head(15)["symbol"].tolist()))
+    if selected_symbols:
+        try:
+            entry_exit_dir = os.path.join(BASE_DIR, "entry-exit-model")
+            if entry_exit_dir not in sys.path:
+                sys.path.insert(0, entry_exit_dir)
+            from historical_intraday_data import ensure_intraday_ready_for_symbols
+
+            prep_summary = ensure_intraday_ready_for_symbols(selected_symbols)
+            if verbose:
+                print(
+                    f"[{datetime.now().strftime('%H:%M:%S')}] Intraday 5m prep for {len(selected_symbols)} shortlisted symbols: "
+                    f"updated={len(prep_summary['updated'])}, skipped={len(prep_summary['skipped'])}, failed={len(prep_summary['failed'])}"
+                )
+        except Exception as e:
+            if verbose:
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] Warning: On-demand intraday prep skipped ({e})")
 
     if verbose:
         print("=" * 70)
@@ -273,7 +282,6 @@ def run_live_inference(verbose: bool = True) -> Dict[str, pd.DataFrame]:
         print("=" * 70)
 
         # Print Account 1 Top Candidates
-        qual_5y = preds_5y[(preds_5y["p50_returns_predicted"] > 0) & (preds_5y["upside_skew"] >= 1.25)]
         print(f"Account 1 (5Y Champion) — {len(qual_5y)} qualified candidates (p50 > 0, skew >= 1.25):")
         for idx, r in qual_5y.head(10).iterrows():
             print(
@@ -281,15 +289,24 @@ def run_live_inference(verbose: bool = True) -> Dict[str, pd.DataFrame]:
                 f"skew={r['upside_skew']:.2f} | p10={r['p10']:+.4f} | p90={r['p90']:+.4f}"
             )
 
-        print("\nAccount 2 (10Y National Model) — Top 10 rank candidates:")
-        for idx, r in preds_10y.head(10).iterrows():
-            print(
-                f"  #{idx+1} {r['symbol']}: p50 (rank score)={r['p50_returns_predicted']:+.4f} | "
-                f"p10={r['p10']:+.4f} | p90={r['p90']:+.4f}"
-            )
         print("=" * 70)
 
-    return {"5y": preds_5y, "10y": preds_10y, "date": as_of_str}
+    # Auto-sync Top-5 shortlist & trade tracker to Google Sheets (non-fatal)
+    try:
+        import subprocess
+        sync_script = os.path.join(BASE_DIR, "Executables", "sync_results_to_gsheet.py")
+        if os.path.isfile(sync_script):
+            subprocess.run(
+                [sys.executable, sync_script],
+                cwd=BASE_DIR,
+                timeout=90,
+                check=False,
+            )
+    except Exception as e:
+        if verbose:
+            print(f"[WARN] Google Sheet auto-sync skipped: {e}")
+
+    return {"5y": preds_5y, "date": as_of_str}
 
 
 if __name__ == "__main__":
