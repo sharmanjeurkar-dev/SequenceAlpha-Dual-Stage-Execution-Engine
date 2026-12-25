@@ -840,14 +840,8 @@ def _fetch_today_5m_bars(symbols: Set[str]) -> Dict[str, pd.DataFrame]:
     today_str = datetime.now().strftime("%Y-%m-%d")
     out: Dict[str, pd.DataFrame] = {}
     try:
-        from fyers_apiv3 import fyersModel
-
-        fyers_rest = fyersModel.FyersModel(
-            client_id=broker.client_id,
-            is_async=False,
-            token=access_token.split(":", 1)[1] if ":" in str(access_token) else str(access_token),
-            log_path="",
-        )
+        # Use the live broker client so token reloads via broker.reload_token() are inherited automatically
+        fyers_rest = broker.fyers
         for sym in symbols:
             try:
                 res = fyers_rest.history({

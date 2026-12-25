@@ -391,10 +391,17 @@ class PortfolioStateManager:
         num_needed = len(slots_to_fill)
         chosen_picks = []
         chosen_meta: Dict[str, Tuple[float, float]] = {}
+        # Prune stale or zero-budget pending entries before candidate selection
+        self.state["pending_mc_entries"] = [
+            p for p in self.state.get("pending_mc_entries", [])
+            if isinstance(p, dict)
+            and str(p.get("shortlisted_date") or "") >= today_iso
+            and float(p.get("allocated_cash") or 0.0) > 0
+        ]
         pending_syms = {
             p.get("symbol")
-            for p in self.state.get("pending_mc_entries", [])
-            if isinstance(p, dict) and p.get("symbol")
+            for p in self.state["pending_mc_entries"]
+            if p.get("symbol")
         }
         for item in candidates:
             if len(chosen_picks) >= num_needed:
