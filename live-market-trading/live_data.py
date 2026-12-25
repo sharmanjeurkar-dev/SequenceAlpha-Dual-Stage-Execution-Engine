@@ -640,22 +640,17 @@ def load_candidates_and_run_1450_rebalance() -> dict:
     """
     today_str = datetime.now().strftime("%Y-%m-%d")
 
-    # Ensure fresh daily live inference is present
+    # Ensure fresh daily live inference is present (Account 1 — 5Y Champion only)
     df_5y = pd.read_parquet(OUTPUT_CACHE_PATH) if os.path.exists(OUTPUT_CACHE_PATH) else pd.DataFrame()
-    df_10y = pd.read_parquet(CACHE_10Y_PATH) if os.path.exists(CACHE_10Y_PATH) else pd.DataFrame()
-
     has_5y_today = not df_5y.empty and today_str in set(pd.to_datetime(df_5y["date"]).dt.strftime("%Y-%m-%d"))
-    has_10y_today = not df_10y.empty and today_str in set(pd.to_datetime(df_10y["date"]).dt.strftime("%Y-%m-%d"))
 
-    if not has_5y_today or not has_10y_today:
+    if not has_5y_today:
         print(f"[{datetime.now().strftime('%H:%M:%S')}] Live predictions missing for {today_str}. Running live inference pipeline now...")
         try:
             from Executables.run_live_inference import run_live_inference
             run_live_inference(verbose=True)
             if os.path.exists(OUTPUT_CACHE_PATH):
                 df_5y = pd.read_parquet(OUTPUT_CACHE_PATH)
-            if os.path.exists(CACHE_10Y_PATH):
-                df_10y = pd.read_parquet(CACHE_10Y_PATH)
         except Exception as e:
             print(f"[Live Inference Trigger Error] Failed to generate live inference: {e}")
 
@@ -691,27 +686,10 @@ def load_candidates_and_run_1450_rebalance() -> dict:
         print(f"[14:50 Rebalance] 5Y predictions cache not found or empty at {OUTPUT_CACHE_PATH}")
 
     # 2. Load Account 2 Candidates (10-Year National Rank Model)
+    # Account 2 (10Y) retired — keep candidates_10y empty
     candidates_10y: List[Tuple[str, float, float]] = []
     tft_quantiles_10y: Dict[str, Dict[str, float]] = {}
     target_date_10y = today_str
-    if not df_10y.empty:
-        df_10y["date_str"] = pd.to_datetime(df_10y["date"]).dt.strftime("%Y-%m-%d")
-        if today_str in set(df_10y["date_str"].unique()):
-            target_date_10y = today_str
-        else:
-            target_date_10y = sorted(df_10y["date_str"].unique())[-1]
-            print(f"⚠️ [14:50 Rebalance Warning] Using fallback date {target_date_10y} for Account 2 (not today {today_str})")
-        day_preds_10y = df_10y[df_10y["date_str"] == target_date_10y]
-        for _, r in day_preds_10y.iterrows():
-            sym = str(r["symbol"])
-            p10 = float(r["p10"]) if "p10" in r else -0.03
-            p50 = float(r["p50_returns_predicted"])
-            p90 = float(r["p90"]) if "p90" in r else 0.03
-            tft_quantiles_10y[sym] = {"p10": p10, "p50": p50, "p90": p90}
-            candidates_10y.append((sym, p50, 0.0))
-        candidates_10y.sort(key=lambda x: x[1], reverse=True)
-    else:
-        print(f"[14:50 Rebalance] 10Y predictions cache not found or empty at {CACHE_10Y_PATH}")
 
     # Dynamic Universe Toggle: apply LargeMidcap 250 filter BEFORE top-30 quote retrieval
     include_smallcaps = False
