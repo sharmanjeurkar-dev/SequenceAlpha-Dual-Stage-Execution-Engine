@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import threading
@@ -41,7 +42,8 @@ _portfolio_to_ws_map: Dict[str, str] = {
 _last_tick_eval_time: float = 0.0
 TICK_EVAL_INTERVAL_SEC: float = 1.5
 
-# Track once-per-day automated afternoon milestones
+# Track automated morning MC & afternoon milestones
+_last_mc_entry_bar_key: Optional[str] = None
 _flushed_1445_date: Optional[str] = None
 _rebalanced_1450_date: Optional[str] = None
 _audited_1530_date: Optional[str] = None
@@ -660,6 +662,7 @@ def load_candidates_and_run_1450_rebalance() -> dict:
     # 1. Load Account 1 Candidates (5-Year Return Model)
     candidates_5y: List[Tuple[str, float, float]] = []
     upside_skews_5y: Dict[str, float] = {}
+    tft_quantiles_5y: Dict[str, Dict[str, float]] = {}
     target_date_5y = today_str
     if not df_5y.empty:
         df_5y["date_str"] = pd.to_datetime(df_5y["date"]).dt.strftime("%Y-%m-%d")
@@ -676,6 +679,7 @@ def load_candidates_and_run_1450_rebalance() -> dict:
             p90 = float(r["p90"])
             skew = p90 / max(abs(p10), 1e-4)
             upside_skews_5y[sym] = skew
+            tft_quantiles_5y[sym] = {"p10": p10, "p50": p50, "p90": p90}
             candidates_5y.append((sym, p50, skew))
         candidates_5y.sort(key=lambda x: x[1], reverse=True)
 
@@ -688,6 +692,7 @@ def load_candidates_and_run_1450_rebalance() -> dict:
 
     # 2. Load Account 2 Candidates (10-Year National Rank Model)
     candidates_10y: List[Tuple[str, float, float]] = []
+    tft_quantiles_10y: Dict[str, Dict[str, float]] = {}
     target_date_10y = today_str
     if not df_10y.empty:
         df_10y["date_str"] = pd.to_datetime(df_10y["date"]).dt.strftime("%Y-%m-%d")
@@ -699,11 +704,44 @@ def load_candidates_and_run_1450_rebalance() -> dict:
         day_preds_10y = df_10y[df_10y["date_str"] == target_date_10y]
         for _, r in day_preds_10y.iterrows():
             sym = str(r["symbol"])
+            p10 = float(r["p10"]) if "p10" in r else -0.03
             p50 = float(r["p50_returns_predicted"])
+            p90 = float(r["p90"]) if "p90" in r else 0.03
+            tft_quantiles_10y[sym] = {"p10": p10, "p50": p50, "p90": p90}
             candidates_10y.append((sym, p50, 0.0))
         candidates_10y.sort(key=lambda x: x[1], reverse=True)
     else:
         print(f"[14:50 Rebalance] 10Y predictions cache not found or empty at {CACHE_10Y_PATH}")
+
+    # Dynamic Universe Toggle: apply LargeMidcap 250 filter BEFORE top-30 quote retrieval
+    include_smallcaps = False
+    _univ_cfg = os.path.join(BASE_DIR, "Data", "cache", "universe_settings.json")
+    if os.path.isfile(_univ_cfg):
+        try:
+            with open(_univ_cfg, "r") as _f:
+                include_smallcaps = bool(json.load(_f).get("include_smallcaps", False))
+        except Exception:
+            include_smallcaps = False
+    if not include_smallcaps:
+        lm_csv = os.path.join(BASE_DIR, "Data", "cache", "nifty_largemidcap250.csv")
+        try:
+            if not os.path.isfile(lm_csv):
+                raise FileNotFoundError(f"Missing LargeMidcap universe file: {lm_csv}")
+            lm_df = pd.read_csv(lm_csv)
+            if "Symbol" not in lm_df.columns:
+                raise ValueError(f"LargeMidcap CSV '{lm_csv}' missing required 'Symbol' column")
+            lm_syms = {s for s in lm_df["Symbol"].dropna().astype(str).str.strip().tolist() if s}
+            if not lm_syms:
+                raise ValueError(f"LargeMidcap CSV '{lm_csv}' loaded 0 symbols")
+            def _core_sym(s: str) -> str:
+                raw = str(s).split(":")[-1].strip()
+                return raw.rsplit("-", 1)[0] if "-" in raw and raw.rsplit("-", 1)[1] in {"EQ", "BE", "BZ", "SM", "ST", "BL"} else raw
+            candidates_5y = [c for c in candidates_5y if _core_sym(c[0]) in lm_syms]
+            candidates_10y = [c for c in candidates_10y if _core_sym(c[0]) in lm_syms]
+        except Exception as e:
+            print(f"[14:50 Rebalance] ERROR loading LargeMidcap universe ({e}). Failing closed for new entries; existing exits will still run.")
+            candidates_5y = []
+            candidates_10y = []
 
     # Resolve verified live Fyers prices and volatilities for active slots + top candidates across both accounts
     active_syms = dual_engine.get_active_symbols()
@@ -743,6 +781,37 @@ def load_candidates_and_run_1450_rebalance() -> dict:
         print(f"[Live Macro Gateway] Warning: Failed to evaluate live regime ({e}), defaulting to False")
         is_bear_regime = False
 
+    # Stage-2 Exit MC: require fresh current-session live quotes (never liquidate on stale historical Close)
+    now_exit_dt = datetime.now()
+    today_exit_str = now_exit_dt.strftime("%Y-%m-%d")
+    live_exit_prices = {}
+    for sym in active_syms:
+        bar = live_pool_bar.get(sym)
+        if not bar or bar.get("ltp") is None or float(bar["ltp"]) <= 0:
+            continue
+        upd_str = str(bar.get("updated_at") or "")
+        if not upd_str.startswith(today_exit_str):
+            continue
+        try:
+            upd_dt = datetime.fromisoformat(upd_str.replace("Z", "+00:00")).replace(tzinfo=None)
+            if (now_exit_dt - upd_dt).total_seconds() <= 300:
+                live_exit_prices[sym] = float(bar["ltp"])
+        except Exception:
+            continue
+
+    mc_exit_actions = dual_engine.execute_afternoon_mc_exits(
+        current_prices=live_exit_prices,
+        tft_quantiles_5y=tft_quantiles_5y,
+        tft_quantiles_10y={},  # Account 2 uses rank scores (not return forecasts); keep outside Stage-2 MC
+    )
+    if mc_exit_actions.get("account_1") or mc_exit_actions.get("account_2"):
+        print(
+            f"[{datetime.now().strftime('%H:%M:%S')}] Stage-2 Exit MC Actions: "
+            f"Account 1={[x['symbol'] for x in mc_exit_actions.get('account_1', [])]}, "
+            f"Account 2={[x['symbol'] for x in mc_exit_actions.get('account_2', [])]}"
+        )
+
+    # Defer new cohort entries to next morning's 09:15-10:45 IST Stage-1 MC entry window
     rebalance_results = dual_engine.execute_afternoon_rebalance(
         candidates_5y=valid_candidates_5y,
         candidates_10y=valid_candidates_10y,
@@ -750,17 +819,126 @@ def load_candidates_and_run_1450_rebalance() -> dict:
         volatilities=vols,
         upside_skews_5y=upside_skews_5y,
         is_bear_regime=is_bear_regime,
+        defer_entries_to_mc=True,
     )
     sync_active_subscriptions(fyers, dual_engine)
 
-    buys_1 = rebalance_results.get("account_1", [])
-    buys_2 = rebalance_results.get("account_2", [])
+    pend_1 = dual_engine.account_1.mgr.state.get("pending_mc_entries", [])
+    pend_2 = dual_engine.account_2.mgr.state.get("pending_mc_entries", [])
     print(
-        f"[{datetime.now().strftime('%H:%M:%S')}] Executed 14:50 Rebalance:\n"
-        f"  - Account 1 (5Y Champion)       : {len(buys_1)} entries -> {[b['symbol'] for b in buys_1]} (signal date={target_date_5y})\n"
-        f"  - Account 2 (10Y National Model): {len(buys_2)} entries -> {[b['symbol'] for b in buys_2]} (signal date={target_date_10y})"
+        f"[{datetime.now().strftime('%H:%M:%S')}] Executed 14:50 EOD Shortlist & Deferred to Morning MC:\n"
+        f"  - Account 1 (5Y Champion)       : {len(pend_1)} queued -> {[p['symbol'] for p in pend_1]} (signal date={target_date_5y})\n"
+        f"  - Account 2 (10Y National Model): {len(pend_2)} queued -> {[p['symbol'] for p in pend_2]} (signal date={target_date_10y})"
     )
     return rebalance_results
+
+
+def _fetch_today_5m_bars(symbols: Set[str]) -> Dict[str, pd.DataFrame]:
+    """Fetches today's 5-minute candles from Fyers REST API for live Stage-1 MC evaluation."""
+    if not symbols:
+        return {}
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    out: Dict[str, pd.DataFrame] = {}
+    try:
+        # Use the live broker client so token reloads via broker.reload_token() are inherited automatically
+        fyers_rest = broker.fyers
+        for sym in symbols:
+            try:
+                res = fyers_rest.history({
+                    "symbol": sym,
+                    "resolution": "5",
+                    "date_format": "1",
+                    "range_from": today_str,
+                    "range_to": today_str,
+                    "cont_flag": "1",
+                })
+                candles = res.get("candles", []) if isinstance(res, dict) else []
+                if candles:
+                    rows = []
+                    for c in candles:
+                        dt = datetime.fromtimestamp(int(c[0]))
+                        rows.append({
+                            "Datetime": dt,
+                            "Open": float(c[1]),
+                            "High": float(c[2]),
+                            "Low": float(c[3]),
+                            "Close": float(c[4]),
+                            "Volume": float(c[5] or 0.0),
+                        })
+                    df = pd.DataFrame(rows).set_index("Datetime").sort_index()
+                    out[sym] = df
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def run_morning_mc_entry_evaluation() -> dict:
+    """
+    Runs one 5-minute Stage-1 Monte Carlo evaluation step across all `pending_mc_entries`
+    on Account 1 (5Y) and Account 2 (10Y) during the 09:15 - 10:45 IST morning window.
+    """
+    pend_syms: Set[str] = set()
+    for acc in (dual_engine.account_1, dual_engine.account_2):
+        acc.mgr.sync_state_from_disk()
+        for p in acc.mgr.state.get("pending_mc_entries", []):
+            if isinstance(p, dict) and p.get("symbol"):
+                pend_syms.add(p["symbol"])
+
+    if not pend_syms:
+        return {"account_1": [], "account_2": []}
+
+    now_dt = datetime.now()
+    today_str = now_dt.strftime("%Y-%m-%d")
+
+    def _has_today_quote(sym: str) -> bool:
+        bar = live_pool_bar.get(sym)
+        if not bar or bar.get("ltp") is None or float(bar["ltp"]) <= 0:
+            return False
+        upd = str(bar.get("updated_at") or "")
+        if not upd.startswith(today_str):
+            return False
+        try:
+            upd_dt = datetime.fromisoformat(upd.replace("Z", "+00:00")).replace(tzinfo=None)
+            return (now_dt - upd_dt).total_seconds() <= 300
+        except Exception:
+            return False
+
+    # Fetch fresh current-session live quotes only (never reuse prior-session pooled ltp)
+    missing = {sym for sym in pend_syms if sym and not _has_today_quote(sym)}
+    if missing:
+        fetch_live_quotes_for_symbols(missing)
+
+    live_snapshot = get_live_prices_snapshot()
+    # Require a verified current-session live quote AND pass execution-time circuit/spread tradability guard
+    live_tradable_prices = {
+        sym: float(live_snapshot[sym])
+        for sym in pend_syms
+        if sym in live_snapshot
+        and float(live_snapshot[sym]) > 0
+        and _has_today_quote(sym)
+        and is_tradable_at_rebalance(sym)
+    }
+    if live_tradable_prices:
+        ts_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        for acc in (dual_engine.account_1, dual_engine.account_2):
+            acc.mgr.state["last_live_data_ts"] = ts_str
+
+    live_5m = _fetch_today_5m_bars(pend_syms)
+    fills = dual_engine.execute_morning_mc_entries(
+        current_prices=live_tradable_prices,
+        now_dt=now_dt,
+        live_5m_bars=live_5m,
+    )
+    if fills.get("account_1") or fills.get("account_2"):
+        print(
+            f"[{datetime.now().strftime('%H:%M:%S')}] Stage-1 Morning MC Entry Fills:\n"
+            f"  - Account 1: {[(f['symbol'], f['price']) for f in fills.get('account_1', [])]}\n"
+            f"  - Account 2: {[(f['symbol'], f['price']) for f in fills.get('account_2', [])]}"
+        )
+        sync_active_subscriptions(fyers, dual_engine)
+    return fills
 
 
 def run_live_1535_daily_audit() -> dict:
@@ -770,23 +948,51 @@ def run_live_1535_daily_audit() -> dict:
     active_syms = dual_engine.get_active_symbols()
     current_prices, _ = _resolve_prices_and_vols(active_syms)
     summary = dual_engine.audit_daily_summary(current_prices=current_prices)
+    # Auto-sync daily results & Top-5 shortlist to Google Sheets (non-fatal)
+    try:
+        import subprocess
+        sync_script = os.path.join(BASE_DIR, "Executables", "sync_results_to_gsheet.py")
+        if os.path.isfile(sync_script):
+            subprocess.run(
+                [sys.executable, sync_script],
+                cwd=BASE_DIR,
+                timeout=90,
+                check=False,
+            )
+    except Exception as e:
+        print(f"[WARN] 15:35 Google Sheet auto-sync skipped: {e}")
     return summary
 
 
 def check_and_run_afternoon_milestones() -> None:
     """
-    Checks current IST time and triggers once-per-day afternoon milestones:
-    - 14:45 IST: Flush pooled intraday candles to `.parquet`
-    - 14:50 IST: Execute 14:50 EOD cohort exits & entries
+    Checks current IST time and triggers automated live trading milestones:
+    - 09:15 - 10:45 IST (every 5-min bar): Stage-1 Morning Monte Carlo entry evaluation
+    - 14:45 IST: Flush pooled intraday candles to `.parquet` & run daily live inference
+    - 14:50 IST: Execute Stage-2 MC exits, Day-5 cohort exits & queue shortlisted entries for morning MC
     - 15:30 IST: Execute EOD daily portfolio summary audit
     - 15:45 IST: Automated EOD After-Market Parquet Update for all stock & benchmark files
     """
-    global _flushed_1445_date, _rebalanced_1450_date, _audited_1530_date, _eod_scraped_date
+    global _last_mc_entry_bar_key, _flushed_1445_date, _rebalanced_1450_date, _audited_1530_date, _eod_scraped_date
 
     now_dt = datetime.now()
     today_str = now_dt.strftime("%Y-%m-%d")
 
     with _milestone_lock:
+        # Morning Stage-1 MC Entry Window (09:15 - 10:45 IST on 5-minute boundaries)
+        in_mc_window = (
+            (now_dt.hour == 9 and now_dt.minute >= 15)
+            or (now_dt.hour == 10 and now_dt.minute <= 46)
+        )
+        if in_mc_window and now_dt.weekday() < 5:
+            bucket_min = (now_dt.minute // 5) * 5
+            bar_key = f"{today_str} {now_dt.hour:02d}:{bucket_min:02d}"
+            if _last_mc_entry_bar_key != bar_key:
+                _last_mc_entry_bar_key = bar_key
+                try:
+                    run_morning_mc_entry_evaluation()
+                except Exception as e:
+                    print(f"[Morning MC Entry Error] {e}")
         if now_dt.hour == 14 and now_dt.minute >= 45 and _flushed_1445_date != today_str:
             _flushed_1445_date = today_str
             flushed = flush_1445_intraday_candles_to_parquet()

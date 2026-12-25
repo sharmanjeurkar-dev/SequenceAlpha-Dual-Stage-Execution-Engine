@@ -41,7 +41,14 @@ SUMMARY_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary.csv")
 SUMMARY_ACC1_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary_account_1_5y.csv")
 SUMMARY_ACC2_PATH = os.path.join(BASE_DIR, "paper_trading_daily_summary_account_2_10y.csv")
 DUAL_SUMMARY_PATH = os.path.join(BASE_DIR, "dual_account_backtest_summary.csv")
+PAPER_DUAL_DAILY_PATH = os.path.join(BASE_DIR, "paper_trading_dual_daily_summary.csv")
 from Data.historical_data.paths import HISTORICAL_DATA_PATH as HIST_DATA_DIR
+from utility.paper_trade.telemetry_service import (
+    build_action_logs_and_diagnostics,
+    build_candidates_funnel,
+    build_symbol_analysis,
+    search_universe,
+)
 
 clients = set()
 _chart_cache = {}
@@ -445,12 +452,23 @@ def _get_symbol_parquet_metrics(symbol: str, entry_date: str = None, entry_price
         return cached["metrics"]
 
     fp = os.path.join(HIST_DATA_DIR, _safe_parquet_name(symbol))
+    if not os.path.exists(fp):
+        if symbol.endswith("-BE"):
+            alt_fp = os.path.join(HIST_DATA_DIR, _safe_parquet_name(symbol[:-3] + "-EQ"))
+            if os.path.exists(alt_fp):
+                fp = alt_fp
+        elif symbol.endswith("-EQ"):
+            alt_fp = os.path.join(HIST_DATA_DIR, _safe_parquet_name(symbol[:-3] + "-BE"))
+            if os.path.exists(alt_fp):
+                fp = alt_fp
+
     metrics = {
         "latest_close": entry_price,
         "prev_close": entry_price,
         "open_last": entry_price,
         "peak_high": entry_price,
         "day_chg_pct": 0.0,
+        "last_date": "",
     }
     if os.path.exists(fp):
         try:
@@ -460,6 +478,7 @@ def _get_symbol_parquet_metrics(symbol: str, entry_date: str = None, entry_price
                 c_last = float(df["Close"].iloc[-1])
                 c_prev = float(df["Close"].iloc[-2]) if len(df) >= 2 else c_last
                 o_last = float(df["Open"].iloc[-1])
+                last_dt_str = df.index[-1].strftime("%Y-%m-%d")
                 if entry_date:
                     sub = df[df.index >= pd.Timestamp(entry_date)]
                     h_since = float(sub["High"].max()) if not sub.empty else float(df["High"].iloc[-1])
@@ -472,6 +491,7 @@ def _get_symbol_parquet_metrics(symbol: str, entry_date: str = None, entry_price
                     "open_last": round(o_last, 2),
                     "peak_high": round(max(h_since, c_last, entry_price), 2),
                     "day_chg_pct": round(day_chg, 2),
+                    "last_date": last_dt_str,
                 }
         except Exception as e:
             print(f"Error reading parquet metrics for {symbol}: {e}")
@@ -530,6 +550,8 @@ def enrich_portfolio_state(state: dict) -> dict:
     state["live_quotes"] = live_quotes
 
     invested_val = 0.0
+    open_day_pnl = 0.0
+    today_str = now_dt.strftime("%Y-%m-%d")
     for s in state["slots"]:
         if not isinstance(s, dict):
             continue
@@ -537,6 +559,7 @@ def enrich_portfolio_state(state: dict) -> dict:
         if not sym:
             s["pnl_pct"] = 0.0
             s["day_change_pct"] = 0.0
+            s["day_pnl"] = 0.0
             continue
         entry_px = float(s.get("entry_price") or 0.0)
         if entry_px <= 0:
@@ -544,9 +567,7 @@ def enrich_portfolio_state(state: dict) -> dict:
 
         m = _get_symbol_parquet_metrics(sym, s.get("entry_date"), entry_px)
         q_bar = live_quotes.get(sym, {})
-        raw_ltp = float(q_bar.get("ltp") or s.get("ltp") or 0.0)
-
-        raw_ltp = float(q_bar.get("ltp") or s.get("ltp") or entry_px)
+        raw_ltp = float(q_bar.get("ltp") or s.get("ltp") or m.get("latest_close") or entry_px)
         ltp = raw_ltp if raw_ltp > 0 else entry_px
 
         peak_px = max(
@@ -557,19 +578,43 @@ def enrich_portfolio_state(state: dict) -> dict:
         )
         peak_gain = (peak_px - entry_px) / entry_px if entry_px > 0 else 0.0
         pnl_pct = ((ltp - entry_px) / entry_px * 100.0) if entry_px > 0 else 0.0
-        day_chg = float(q_bar.get("chp") or m.get("day_chg_pct", 0.0))
+
+        # Determine prior session close reference for accurate Day P&L (INR & %)
+        shares = float(s.get("current_shares") or 0)
+        if str(s.get("entry_date") or "") == today_str:
+            day_ref_px = entry_px
+        elif float(q_bar.get("prev_close_price") or 0) > 0:
+            day_ref_px = float(q_bar["prev_close_price"])
+        elif m.get("last_date") and str(m["last_date"]) < today_str and float(m.get("latest_close") or 0) > 0:
+            day_ref_px = float(m["latest_close"])
+        elif float(m.get("prev_close") or 0) > 0:
+            day_ref_px = float(m["prev_close"])
+        else:
+            day_ref_px = entry_px
+
+        slot_day_pnl = (ltp - day_ref_px) * shares
+        if q_bar.get("chp") is not None and abs(float(q_bar.get("chp") or 0)) >= 0.01 and str(s.get("entry_date") or "") != today_str:
+            day_chg = float(q_bar["chp"])
+        elif day_ref_px > 0:
+            day_chg = (ltp - day_ref_px) / day_ref_px * 100.0
+        else:
+            day_chg = float(m.get("day_chg_pct", 0.0))
 
         s["ltp"] = round(ltp, 2)
+        s["prev_close"] = round(day_ref_px, 2)
         s["peak_price"] = round(peak_px, 2)
         s["peak_gain"] = round(peak_gain, 4)
         s["pnl_pct"] = round(pnl_pct, 2)
         s["day_change_pct"] = round(day_chg, 2)
+        s["day_pnl"] = round(slot_day_pnl, 2)
 
-        invested_val += float(s.get("current_shares") or 0) * s["ltp"]
+        invested_val += shares * s["ltp"]
+        open_day_pnl += slot_day_pnl
 
     cash_bal = float(state.get("cash_balance") or 0.0)
     if invested_val > 0:
         state["portfolio_value"] = round(cash_bal + invested_val, 2)
+    state["open_day_pnl"] = round(open_day_pnl, 2)
 
     try:
         from utility.paper_trade.macro_regime import evaluate_live_macro_regime
@@ -812,20 +857,59 @@ def build_account_bundle(acc_id: int) -> dict:
         gating_name = "Option A Gate + Skew >= 1.25 + p50 > 0.0"
 
     state = load_json_safe(s_file)
+    daily_sum = load_daily_summary(d_file)
+    orders_recent = load_recent_orders(limit=80, filepath=o_file)
+    trades_recent = load_recent_trades(limit=80, filepath=t_file)
+
+    pv_now = float(state.get("portfolio_value", 1000000.0))
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    live_quotes = state.get("live_quotes") or {}
+    closed_today_pnl = 0.0
+    for t in trades_recent:
+        if str(t.get("exit_date") or "") != today_str:
+            continue
+        if str(t.get("entry_date") or "") == today_str:
+            closed_today_pnl += float(t.get("net_pnl") or 0.0)
+        else:
+            sym = str(t.get("symbol") or "")
+            shares = float(t.get("shares") or 0.0)
+            exit_px = float(t.get("exit_price") or 0.0)
+            entry_px = float(t.get("entry_price") or 0.0)
+            prev_close = float((live_quotes.get(sym) or {}).get("prev_close_price") or 0.0)
+            if prev_close <= 0 and sym:
+                m = _get_symbol_parquet_metrics(sym, t.get("entry_date"), entry_px)
+                if m.get("last_date") and str(m["last_date"]) < today_str and float(m.get("latest_close") or 0.0) > 0:
+                    prev_close = float(m["latest_close"])
+                elif float(m.get("prev_close") or 0.0) > 0:
+                    prev_close = float(m["prev_close"])
+            if prev_close > 0 and exit_px > 0 and shares > 0:
+                exit_comm = float(t.get("total_commission") or 0.0) * 0.5
+                closed_today_pnl += (exit_px - prev_close) * shares - exit_comm
+    open_day_pnl = float(state.get("open_day_pnl") or 0.0)
+    total_day_pnl = round(open_day_pnl + closed_today_pnl, 2)
+    prev_pv = pv_now - total_day_pnl
+    day_pnl_pct = round((total_day_pnl / prev_pv * 100.0) if prev_pv > 0 else 0.0, 2)
+
     return {
         "account_id": acc_id,
         "title": title,
         "model_name": model_name,
         "gating_name": gating_name,
         "portfolio": state,
-        "portfolio_value": state.get("portfolio_value", 1000000.0),
+        "portfolio_value": pv_now,
         "cash_balance": state.get("cash_balance", 1000000.0),
+        "day_pnl": total_day_pnl,
+        "day_pnl_pct": day_pnl_pct,
         "slots": state.get("slots", []),
+        "pending_mc_entries": state.get("pending_mc_entries", []),
+        "capital_alerts": state.get("capital_alerts", []),
+        "last_live_data_ts": state.get("last_live_data_ts"),
+        "include_smallcaps": _read_include_smallcaps(),
         "symbol_charts": load_active_symbol_charts(state),
         "quarantine": state.get("quarantine", {}),
-        "daily_summary": load_daily_summary(d_file),
-        "orders": load_recent_orders(limit=50, filepath=o_file),
-        "trades": load_recent_trades(limit=50, filepath=t_file),
+        "daily_summary": daily_sum,
+        "orders": orders_recent,
+        "trades": trades_recent,
         "equity_curve": load_equity_curve(eq_file),
         "tft_candidates": load_live_tft_candidates(acc_id, limit=10),
     }
@@ -871,8 +955,10 @@ async def handle_account_2(request):
 
 
 async def handle_dual_summary(request):
+    paper_dual = load_dual_summary(PAPER_DUAL_DAILY_PATH) if os.path.exists(PAPER_DUAL_DAILY_PATH) else []
     data = {
         "dual_comparison": load_dual_summary(),
+        "paper_dual_daily": paper_dual,
         "account_1": build_account_bundle(1),
         "account_2": build_account_bundle(2),
     }
@@ -1047,6 +1133,114 @@ async def handle_tft_candidates(request):
     return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
 
 
+async def handle_universe_search(request):
+    q = request.query.get("q", "")
+    limit = min(100, max(1, int(request.query.get("limit", "30") or "30")))
+    data = await asyncio.to_thread(search_universe, q, limit)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def handle_symbol_analysis(request):
+    sym = request.query.get("symbol", "").strip()
+    acc_id = 2 if request.query.get("account", "1") == "2" else 1
+    mode = request.query.get("mode", "live").strip().lower()
+
+    def _run():
+        s_file = STATE_ACC2_PATH if acc_id == 2 and os.path.exists(STATE_ACC2_PATH) else (
+            STATE_ACC1_PATH if os.path.exists(STATE_ACC1_PATH) else STATE_PATH
+        )
+        o_file = ORDERS_ACC2_PATH if acc_id == 2 and os.path.exists(ORDERS_ACC2_PATH) else ORDERS_ACC1_PATH
+        t_file = TRADES_ACC2_PATH if acc_id == 2 and os.path.exists(TRADES_ACC2_PATH) else TRADES_ACC1_PATH
+        st = load_json_safe(s_file)
+        target_sym = sym
+        if not target_sym:
+            slots = st.get("slots", []) if isinstance(st, dict) else []
+            target_sym = next((s["symbol"] for s in slots if isinstance(s, dict) and s.get("symbol")), "NSE:360ONE-EQ")
+
+        intra_series = []
+        if mode != "daily_only":
+            slots = st.get("slots", []) if isinstance(st, dict) else []
+            slot_info = next((s for s in slots if isinstance(s, dict) and s.get("symbol") == target_sym), None)
+            lq = (st.get("live_quotes", {}) if isinstance(st, dict) else {}).get(target_sym)
+            intra_series = build_1h_chart_series(target_sym, days=60, live_bar=lq, slot_info=slot_info)
+
+        orders = load_recent_orders(limit=50, filepath=o_file) if mode != "daily_only" else []
+        trades = load_recent_trades(limit=50, filepath=t_file) if mode != "daily_only" else []
+        return build_symbol_analysis(
+            symbol=target_sym,
+            acc_id=acc_id,
+            mode=mode,
+            state_dict=st,
+            intraday_chart_series=intra_series,
+            orders_list=orders,
+            trades_list=trades,
+        )
+
+    data = await asyncio.to_thread(_run)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def handle_candidates_funnel(request):
+    acc_id = 2 if request.query.get("account", "1") == "2" else 1
+
+    def _run():
+        s_file = STATE_ACC2_PATH if acc_id == 2 and os.path.exists(STATE_ACC2_PATH) else (
+            STATE_ACC1_PATH if os.path.exists(STATE_ACC1_PATH) else STATE_PATH
+        )
+        st = load_json_safe(s_file)
+        return build_candidates_funnel(acc_id=acc_id, state_dict=st, limit=25)
+
+    data = await asyncio.to_thread(_run)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def handle_action_logs(request):
+    def _run():
+        b1 = build_account_bundle(1)
+        b2 = build_account_bundle(2)
+        return build_action_logs_and_diagnostics(b1, b2, ws_clients_count=len(clients))
+
+    data = await asyncio.to_thread(_run)
+    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+
+
+UNIVERSE_SETTINGS_PATH = os.path.join(BASE_DIR, "Data", "cache", "universe_settings.json")
+
+
+def _read_include_smallcaps() -> bool:
+    if os.path.isfile(UNIVERSE_SETTINGS_PATH):
+        try:
+            with open(UNIVERSE_SETTINGS_PATH, "r") as f:
+                return bool(json.load(f).get("include_smallcaps", False))
+        except Exception:
+            pass
+    return False
+
+
+async def handle_universe_toggle(request):
+    headers = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+    }
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=headers)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    include_sc = bool(body.get("include_smallcaps", False))
+    try:
+        os.makedirs(os.path.dirname(UNIVERSE_SETTINGS_PATH), exist_ok=True)
+        tmp = f"{UNIVERSE_SETTINGS_PATH}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({"include_smallcaps": include_sc, "updated_at": datetime.now().isoformat()}, f, indent=2)
+        os.replace(tmp, UNIVERSE_SETTINGS_PATH)
+        return web.json_response({"ok": True, "include_smallcaps": include_sc}, headers=headers)
+    except Exception as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500, headers=headers)
+
+
 async def init_app():
     app = web.Application()
     app.router.add_get("/ws", websocket_handler)
@@ -1060,6 +1254,12 @@ async def init_app():
     app.router.add_get("/api/trades", handle_trades)
     app.router.add_get("/api/daily-summary", handle_daily_summary)
     app.router.add_get("/api/tft-candidates", handle_tft_candidates)
+    app.router.add_get("/api/universe-search", handle_universe_search)
+    app.router.add_get("/api/symbol-analysis", handle_symbol_analysis)
+    app.router.add_get("/api/candidates-funnel", handle_candidates_funnel)
+    app.router.add_get("/api/action-logs", handle_action_logs)
+    app.router.add_post("/api/settings/universe", handle_universe_toggle)
+    app.router.add_options("/api/settings/universe", handle_universe_toggle)
 
     asyncio.create_task(periodic_state_broadcaster(app))
     return app

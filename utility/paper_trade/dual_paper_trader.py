@@ -14,12 +14,13 @@ import sys
 from datetime import date, datetime
 from typing import Dict, List, Optional, Set, Tuple
 
+import numpy as np
 import pandas as pd
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, BASE_DIR)
 
-from utility.paper_trade.state_manager import PortfolioStateManager
+from utility.paper_trade.state_manager import PortfolioStateManager, calculate_statutory_costs as _calc_statutory_costs
 
 
 class PaperTradingEngine:
@@ -86,14 +87,9 @@ class PaperTradingEngine:
     def calculate_statutory_costs(self, turnover: float, is_buy: bool) -> float:
         """
         Calculates realistic NSE delivery commissions, STT, turnover charges, and GST.
+        Delegates to shared state_manager.calculate_statutory_costs for exact ledger parity.
         """
-        stt = turnover * 0.001  # 0.1% STT on both buy and sell
-        brokerage = min(20.0, turnover * 0.0003)  # 0.03% capped at ₹20
-        exch_turnover = turnover * 0.0000345
-        sebi_turnover = turnover * 0.000001
-        gst = (brokerage + exch_turnover) * 0.18
-        stamp = (turnover * 0.00015) if is_buy else 0.0
-        return round(stt + brokerage + exch_turnover + sebi_turnover + gst + stamp, 2)
+        return _calc_statutory_costs(turnover, is_buy=is_buy)
 
     def log_order(
         self,
@@ -232,10 +228,12 @@ class PaperTradingEngine:
         upside_skews: Dict[str, float] = None,
         is_bear_regime: Optional[bool] = None,
         sim_date: Optional[str] = None,
+        defer_entries_to_mc: bool = False,
     ) -> List[dict]:
         """
-        Executes the afternoon EOD continuous rebalance at 14:50 IST.
-        Enters top candidates passing p50 > 0 and p90/|p10| >= 1.25 during continuous market hours.
+        Executes the afternoon EOD rebalance at 14:50 IST.
+        When `defer_entries_to_mc=True`, Day-5 exits run immediately while newly shortlisted
+        candidates are queued in `pending_mc_entries` for next morning's 09:15-10:45 MC entry.
         """
         if liquid_cash is None:
             liquid_cash = self.mgr.state.get("cash_balance", self.initial_capital)
@@ -251,6 +249,7 @@ class PaperTradingEngine:
             volatilities=volatilities,
             upside_skews=upside_skews,
             is_bear_regime=is_bear_regime,
+            defer_entries_to_mc=defer_entries_to_mc,
         )
 
         # Override entry_date on newly opened slots when running historical date simulation
@@ -304,6 +303,131 @@ class PaperTradingEngine:
                 sim_date=sim_date,
             )
         return buys
+
+    def execute_morning_mc_entries(
+        self,
+        current_prices: Dict[str, float],
+        now_dt: Optional[datetime] = None,
+        live_5m_bars: Optional[Dict[str, pd.DataFrame]] = None,
+        sim_date: Optional[str] = None,
+    ) -> List[dict]:
+        """
+        Evaluates all shortlisted candidates in `pending_mc_entries` using Stage-1 Monte Carlo
+        (09:15-10:45 IST, 5-min bars) and fills slots strictly at the morning MC fill price.
+        """
+        self.mgr.sync_state_from_disk()
+        pending = self.mgr.state.get("pending_mc_entries", [])
+        if not pending:
+            return []
+
+        from utility.paper_trade.live_mc_engine import evaluate_pending_entries_step
+
+        def _on_fill(pend_item: dict, fill_px: float, reason: str, _is_bps: float) -> Optional[dict]:
+            order = self.mgr.execute_pending_mc_entry(
+                symbol=pend_item["symbol"],
+                fill_price=fill_px,
+                reason=reason,
+                entry_date=sim_date or (now_dt.date().isoformat() if now_dt else None),
+            )
+            if order:
+                self.log_order(
+                    action=order["action"],
+                    symbol=order["symbol"],
+                    shares=order["shares"],
+                    price=order["price"],
+                    reason=order["reason"],
+                    sim_date=sim_date,
+                )
+            return order
+
+        executed = evaluate_pending_entries_step(
+            pending_entries=pending,
+            current_prices=current_prices,
+            now_dt=now_dt,
+            live_5m_bars=live_5m_bars,
+            on_trigger_fill=_on_fill,
+        )
+        # Persist updated streak / last_p_wait / last_signal on remaining pending items
+        self.mgr.save_state()
+        return executed
+
+    def execute_afternoon_mc_exits(
+        self,
+        current_prices: Dict[str, float],
+        tft_quantiles: Dict[str, Dict[str, float]],
+        sim_date: Optional[str] = None,
+    ) -> List[dict]:
+        """
+        Evaluates Stage-2 Exit Monte Carlo on held positions and books early profit
+        whenever LTP >= P_wait continuation value.
+        """
+        self.mgr.sync_state_from_disk()
+        from utility.paper_trade.live_mc_engine import evaluate_mc_exits_for_slots
+
+        # Refresh holding_bar for all active positions before evaluating Exit MC
+        eval_dt = (
+            pd.to_datetime(sim_date).date()
+            if sim_date
+            else datetime.now().date()
+        )
+        for s in self.mgr.state.get("slots", []):
+            if s.get("symbol") and int(s.get("current_shares") or 0) > 0 and s.get("entry_date"):
+                try:
+                    entry_dt = pd.to_datetime(s["entry_date"]).date()
+                    if eval_dt > entry_dt:
+                        bdays = max(1, int(np.busday_count(entry_dt, eval_dt)))
+                        s["holding_bar"] = max(int(s.get("holding_bar") or 0), bdays)
+                except Exception:
+                    pass
+
+        recs = evaluate_mc_exits_for_slots(
+            slots=self.mgr.state.get("slots", []),
+            current_prices=current_prices,
+            tft_quantiles=tft_quantiles,
+        )
+        executed: List[dict] = []
+        for rec in recs:
+            ex = self.mgr.execute_mc_exit(
+                slot_id=rec["slot_id"],
+                symbol=rec["symbol"],
+                exit_price=rec["price"],
+                reason=rec["reason"],
+            )
+            if not ex:
+                continue
+            entry_px = ex.get("entry_price", ex["price"])
+            cost_basis = round(ex["shares"] * entry_px, 2)
+            exec_px_est = round(ex["price"] * (1.0 - self.slippage_perc), 2)
+            exit_val = round(ex["shares"] * exec_px_est, 2)
+            total_comm = round(
+                self.calculate_statutory_costs(cost_basis, is_buy=True)
+                + self.calculate_statutory_costs(exit_val, is_buy=False),
+                2,
+            )
+            net_pnl = round((exit_val - cost_basis) - total_comm, 2)
+            ret_pct = round((net_pnl / cost_basis) * 100, 2) if cost_basis > 0 else 0.0
+
+            exec_px, _ = self.log_order(
+                action=ex["action"],
+                symbol=ex["symbol"],
+                shares=ex["shares"],
+                price=ex["price"],
+                reason=ex["reason"],
+                sim_date=sim_date,
+                pnl=net_pnl,
+                pnl_pct=ret_pct,
+            )
+            self.log_closed_trade(
+                symbol=ex["symbol"],
+                entry_date=ex.get("entry_date", sim_date or date.today().isoformat()),
+                entry_price=entry_px,
+                exit_price=exec_px,
+                shares=ex["shares"],
+                reason=ex["reason"],
+                exit_date=sim_date,
+            )
+            executed.append(ex)
+        return executed
 
     def audit_daily_summary(
         self,
@@ -426,18 +550,16 @@ class DualPaperTradingEngine:
             df.to_csv(self.dual_summary_file, index=False)
 
     def get_active_symbols(self) -> Set[str]:
-        """Returns union of all active slot symbols across both accounts."""
-        syms_1 = {
-            s.get("symbol")
-            for s in self.account_1.mgr.state.get("slots", [])
-            if isinstance(s, dict) and s.get("symbol")
-        }
-        syms_2 = {
-            s.get("symbol")
-            for s in self.account_2.mgr.state.get("slots", [])
-            if isinstance(s, dict) and s.get("symbol")
-        }
-        return syms_1 | syms_2
+        """Returns union of all active slot symbols and pending MC entries across both accounts."""
+        syms: Set[str] = set()
+        for acc in (self.account_1, self.account_2):
+            for s in acc.mgr.state.get("slots", []):
+                if isinstance(s, dict) and s.get("symbol"):
+                    syms.add(s["symbol"])
+            for p in acc.mgr.state.get("pending_mc_entries", []):
+                if isinstance(p, dict) and p.get("symbol"):
+                    syms.add(p["symbol"])
+        return syms
 
     def process_intraday_market_ticks(
         self,
@@ -465,8 +587,9 @@ class DualPaperTradingEngine:
         upside_skews_5y: Optional[Dict[str, float]] = None,
         is_bear_regime: Optional[bool] = None,
         sim_date: Optional[str] = None,
+        defer_entries_to_mc: bool = False,
     ) -> Dict[str, List[dict]]:
-        """Executes 14:50 IST continuous rebalance on both accounts independently."""
+        """Executes 14:50 IST rebalance on both accounts independently (optionally deferring entries to morning MC)."""
         buys_1 = self.account_1.execute_afternoon_rebalance(
             candidates=candidates_5y,
             current_prices=current_prices,
@@ -474,6 +597,7 @@ class DualPaperTradingEngine:
             upside_skews=upside_skews_5y,
             is_bear_regime=is_bear_regime,
             sim_date=sim_date,
+            defer_entries_to_mc=defer_entries_to_mc,
         )
         buys_2 = self.account_2.execute_afternoon_rebalance(
             candidates=candidates_10y,
@@ -482,6 +606,7 @@ class DualPaperTradingEngine:
             upside_skews=None,  # Account 2 does not use skew filter
             is_bear_regime=is_bear_regime,
             sim_date=sim_date,
+            defer_entries_to_mc=False,  # Account 2 uses rank scores (not return forecasts); keep outside Stage-1 MC
         )
 
         try:
@@ -490,6 +615,56 @@ class DualPaperTradingEngine:
             pass
 
         return {"account_1": buys_1, "account_2": buys_2}
+
+    def execute_morning_mc_entries(
+        self,
+        current_prices: Dict[str, float],
+        now_dt: Optional[datetime] = None,
+        live_5m_bars: Optional[Dict[str, pd.DataFrame]] = None,
+        sim_date: Optional[str] = None,
+    ) -> Dict[str, List[dict]]:
+        """Evaluates Stage-1 morning MC entries across both accounts."""
+        fills_1 = self.account_1.execute_morning_mc_entries(
+            current_prices=current_prices,
+            now_dt=now_dt,
+            live_5m_bars=live_5m_bars,
+            sim_date=sim_date,
+        )
+        fills_2 = self.account_2.execute_morning_mc_entries(
+            current_prices=current_prices,
+            now_dt=now_dt,
+            live_5m_bars=live_5m_bars,
+            sim_date=sim_date,
+        )
+        try:
+            shutil.copy(self.account_1.state_file, "portfolio_state.json")
+        except Exception:
+            pass
+        return {"account_1": fills_1, "account_2": fills_2}
+
+    def execute_afternoon_mc_exits(
+        self,
+        current_prices: Dict[str, float],
+        tft_quantiles_5y: Dict[str, Dict[str, float]],
+        tft_quantiles_10y: Dict[str, Dict[str, float]],
+        sim_date: Optional[str] = None,
+    ) -> Dict[str, List[dict]]:
+        """Evaluates Stage-2 Exit MC on held positions across both accounts."""
+        exits_1 = self.account_1.execute_afternoon_mc_exits(
+            current_prices=current_prices,
+            tft_quantiles=tft_quantiles_5y,
+            sim_date=sim_date,
+        )
+        exits_2 = self.account_2.execute_afternoon_mc_exits(
+            current_prices=current_prices,
+            tft_quantiles=tft_quantiles_10y,
+            sim_date=sim_date,
+        )
+        try:
+            shutil.copy(self.account_1.state_file, "portfolio_state.json")
+        except Exception:
+            pass
+        return {"account_1": exits_1, "account_2": exits_2}
 
     def audit_daily_summary(
         self,
