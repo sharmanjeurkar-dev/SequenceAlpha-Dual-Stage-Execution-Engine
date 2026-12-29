@@ -493,11 +493,6 @@ class DualPaperTradingEngine:
         * Option A Macro Gate (NIFTY 50 + NASDAQ 100 200D Trend)
         * Conviction Gate: p50 > 0.0
         * Skew Filter: p90 / |p10| >= 1.25
-    - Account 2 (10Y National Champion Model):
-        * Calibrated cross-sectional rank predictions [-1, 1]
-        * Option A Macro Gate (NIFTY 50 + NASDAQ 100 200D Trend)
-        * High-Conviction Decile Hurdle: p50 >= 0.035
-        * Skew Filter: min_upside_skew = 0.0 (unrestricted)
     """
 
     def __init__(
@@ -506,13 +501,9 @@ class DualPaperTradingEngine:
         account_1_orders_file: str = "paper_orders_log_account_1_5y.csv",
         account_1_trades_file: str = "paper_trades_log_account_1_5y.csv",
         account_1_summary_file: str = "paper_trading_daily_summary_account_1_5y.csv",
-        account_2_state_file: str = "portfolio_state_account_2_10y.json",
-        account_2_orders_file: str = "paper_orders_log_account_2_10y.csv",
-        account_2_trades_file: str = "paper_trades_log_account_2_10y.csv",
-        account_2_summary_file: str = "paper_trading_daily_summary_account_2_10y.csv",
-        dual_summary_file: str = "paper_trading_dual_daily_summary.csv",
         initial_capital: float = 1_000_000.0,
         slippage_perc: float = 0.0005,
+        **_kwargs,
     ):
         self.account_1 = PaperTradingEngine(
             state_file=account_1_state_file,
@@ -525,40 +516,16 @@ class DualPaperTradingEngine:
             min_upside_skew=1.25,
             account_name="Account 1 (5Y Champion)",
         )
-        self.account_2 = PaperTradingEngine(
-            state_file=account_2_state_file,
-            initial_capital=initial_capital,
-            orders_log_file=account_2_orders_file,
-            trades_log_file=account_2_trades_file,
-            summary_file=account_2_summary_file,
-            slippage_perc=slippage_perc,
-            min_score=0.035,
-            min_upside_skew=0.0,
-            account_name="Account 2 (10Y National Champion)",
-        )
-        self.dual_summary_file = dual_summary_file if os.path.isabs(dual_summary_file) else os.path.join(BASE_DIR, dual_summary_file)
-        self._init_dual_summary_log()
-
-    def _init_dual_summary_log(self):
-        if not os.path.exists(self.dual_summary_file):
-            df = pd.DataFrame(columns=[
-                "date",
-                "acc1_pv", "acc1_cash", "acc1_day_pnl", "acc1_cum_ret", "acc1_slots", "acc1_win_rate",
-                "acc2_pv", "acc2_cash", "acc2_day_pnl", "acc2_cum_ret", "acc2_slots", "acc2_win_rate",
-                "alpha_spread_pct", "macro_regime"
-            ])
-            df.to_csv(self.dual_summary_file, index=False)
 
     def get_active_symbols(self) -> Set[str]:
-        """Returns union of all active slot symbols and pending MC entries across both accounts."""
+        """Returns union of all active slot symbols and pending MC entries."""
         syms: Set[str] = set()
-        for acc in (self.account_1, self.account_2):
-            for s in acc.mgr.state.get("slots", []):
-                if isinstance(s, dict) and s.get("symbol"):
-                    syms.add(s["symbol"])
-            for p in acc.mgr.state.get("pending_mc_entries", []):
-                if isinstance(p, dict) and p.get("symbol"):
-                    syms.add(p["symbol"])
+        for s in self.account_1.mgr.state.get("slots", []):
+            if isinstance(s, dict) and s.get("symbol"):
+                syms.add(s["symbol"])
+        for p in self.account_1.mgr.state.get("pending_mc_entries", []):
+            if isinstance(p, dict) and p.get("symbol"):
+                syms.add(p["symbol"])
         return syms
 
     def process_intraday_market_ticks(
@@ -566,55 +533,40 @@ class DualPaperTradingEngine:
         current_prices: Dict[str, float],
         sim_date: Optional[str] = None,
     ) -> Dict[str, List[dict]]:
-        """Evaluates intraday ticks independently on both accounts."""
+        """Evaluates intraday ticks on Account 1."""
         actions_1 = self.account_1.process_intraday_market_ticks(current_prices, sim_date=sim_date)
-        actions_2 = self.account_2.process_intraday_market_ticks(current_prices, sim_date=sim_date)
-
-        # Mirror Account 1 state to legacy portfolio_state.json for backwards compatibility
         try:
             shutil.copy(self.account_1.state_file, "portfolio_state.json")
         except Exception:
             pass
-
-        return {"account_1": actions_1, "account_2": actions_2}
+        return {"account_1": actions_1}
 
     def execute_afternoon_rebalance(
         self,
         candidates_5y: List[Tuple],
-        candidates_10y: List[Tuple],
-        current_prices: Dict[str, float],
+        candidates_10y: Optional[List[Tuple]] = None,
+        current_prices: Optional[Dict[str, float]] = None,
         volatilities: Optional[Dict[str, float]] = None,
         upside_skews_5y: Optional[Dict[str, float]] = None,
         is_bear_regime: Optional[bool] = None,
         sim_date: Optional[str] = None,
         defer_entries_to_mc: bool = False,
     ) -> Dict[str, List[dict]]:
-        """Executes 14:50 IST rebalance on both accounts independently (optionally deferring entries to morning MC)."""
+        """Executes 14:50 IST rebalance on Account 1 (optionally deferring entries to morning MC)."""
         buys_1 = self.account_1.execute_afternoon_rebalance(
             candidates=candidates_5y,
-            current_prices=current_prices,
+            current_prices=current_prices or {},
             volatilities=volatilities,
             upside_skews=upside_skews_5y,
             is_bear_regime=is_bear_regime,
             sim_date=sim_date,
             defer_entries_to_mc=defer_entries_to_mc,
         )
-        buys_2 = self.account_2.execute_afternoon_rebalance(
-            candidates=candidates_10y,
-            current_prices=current_prices,
-            volatilities=volatilities,
-            upside_skews=None,  # Account 2 does not use skew filter
-            is_bear_regime=is_bear_regime,
-            sim_date=sim_date,
-            defer_entries_to_mc=False,  # Account 2 uses rank scores (not return forecasts); keep outside Stage-1 MC
-        )
-
         try:
             shutil.copy(self.account_1.state_file, "portfolio_state.json")
         except Exception:
             pass
-
-        return {"account_1": buys_1, "account_2": buys_2}
+        return {"account_1": buys_1}
 
     def execute_morning_mc_entries(
         self,
@@ -623,86 +575,51 @@ class DualPaperTradingEngine:
         live_5m_bars: Optional[Dict[str, pd.DataFrame]] = None,
         sim_date: Optional[str] = None,
     ) -> Dict[str, List[dict]]:
-        """Evaluates Stage-1 morning MC entries across both accounts."""
+        """Evaluates Stage-1 morning MC entries on Account 1."""
         fills_1 = self.account_1.execute_morning_mc_entries(
             current_prices=current_prices,
             now_dt=now_dt,
             live_5m_bars=live_5m_bars,
             sim_date=sim_date,
         )
-        fills_2 = self.account_2.execute_morning_mc_entries(
-            current_prices=current_prices,
-            now_dt=now_dt,
-            live_5m_bars=live_5m_bars,
-            sim_date=sim_date,
-        )
         try:
             shutil.copy(self.account_1.state_file, "portfolio_state.json")
         except Exception:
             pass
-        return {"account_1": fills_1, "account_2": fills_2}
+        return {"account_1": fills_1}
 
     def execute_afternoon_mc_exits(
         self,
         current_prices: Dict[str, float],
         tft_quantiles_5y: Dict[str, Dict[str, float]],
-        tft_quantiles_10y: Dict[str, Dict[str, float]],
+        tft_quantiles_10y: Optional[Dict[str, Dict[str, float]]] = None,
         sim_date: Optional[str] = None,
     ) -> Dict[str, List[dict]]:
-        """Evaluates Stage-2 Exit MC on held positions across both accounts."""
+        """Evaluates Stage-2 Exit MC on held positions in Account 1."""
         exits_1 = self.account_1.execute_afternoon_mc_exits(
             current_prices=current_prices,
             tft_quantiles=tft_quantiles_5y,
-            sim_date=sim_date,
-        )
-        exits_2 = self.account_2.execute_afternoon_mc_exits(
-            current_prices=current_prices,
-            tft_quantiles=tft_quantiles_10y,
             sim_date=sim_date,
         )
         try:
             shutil.copy(self.account_1.state_file, "portfolio_state.json")
         except Exception:
             pass
-        return {"account_1": exits_1, "account_2": exits_2}
+        return {"account_1": exits_1}
 
     def audit_daily_summary(
         self,
         current_prices: Dict[str, float],
         sim_date: Optional[str] = None,
     ) -> Dict[str, dict]:
-        """Audits both accounts and persists daily comparison metric ledger."""
+        """Audits Account 1 and mirrors legacy summary/state files."""
         sum_1 = self.account_1.audit_daily_summary(current_prices, sim_date=sim_date)
-        sum_2 = self.account_2.audit_daily_summary(current_prices, sim_date=sim_date)
-
         try:
             shutil.copy(self.account_1.summary_file, "paper_trading_daily_summary.csv")
             shutil.copy(self.account_1.state_file, "portfolio_state.json")
         except Exception:
             pass
-
-        d_str = sim_date or date.today().isoformat()
-        spread = sum_2.get("cum_return_pct", 0.0) - sum_1.get("cum_return_pct", 0.0)
-        macro_str = self.account_1.mgr.state.get("macro_regime", {}).get("regime_status", "NORMAL")
-        row = [{
-            "date": d_str,
-            "acc1_pv": sum_1.get("portfolio_value", 0.0),
-            "acc1_cash": sum_1.get("cash_balance", 0.0),
-            "acc1_day_pnl": sum_1.get("pnl_day", 0.0),
-            "acc1_cum_ret": sum_1.get("cum_return_pct", 0.0),
-            "acc1_slots": sum_1.get("active_slots", 0),
-            "acc1_win_rate": sum_1.get("win_rate_pct", 0.0),
-            "acc2_pv": sum_2.get("portfolio_value", 0.0),
-            "acc2_cash": sum_2.get("cash_balance", 0.0),
-            "acc2_day_pnl": sum_2.get("pnl_day", 0.0),
-            "acc2_cum_ret": sum_2.get("cum_return_pct", 0.0),
-            "acc2_slots": sum_2.get("active_slots", 0),
-            "acc2_win_rate": sum_2.get("win_rate_pct", 0.0),
-            "alpha_spread_pct": round(spread, 2),
-            "macro_regime": macro_str,
-        }]
-        pd.DataFrame(row).to_csv(self.dual_summary_file, mode="a", header=False, index=False)
-        return {"account_1": sum_1, "account_2": sum_2}
+        return {"account_1": sum_1}
 
 
 if __name__ == "__main__":

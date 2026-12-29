@@ -802,11 +802,9 @@ def load_candidates_and_run_1450_rebalance() -> dict:
     sync_active_subscriptions(fyers, dual_engine)
 
     pend_1 = dual_engine.account_1.mgr.state.get("pending_mc_entries", [])
-    pend_2 = dual_engine.account_2.mgr.state.get("pending_mc_entries", [])
     print(
         f"[{datetime.now().strftime('%H:%M:%S')}] Executed 14:50 EOD Shortlist & Deferred to Morning MC:\n"
-        f"  - Account 1 (5Y Champion)       : {len(pend_1)} queued -> {[p['symbol'] for p in pend_1]} (signal date={target_date_5y})\n"
-        f"  - Account 2 (10Y National Model): {len(pend_2)} queued -> {[p['symbol'] for p in pend_2]} (signal date={target_date_10y})"
+        f"  - Account 1 (5Y Champion): {len(pend_1)} queued -> {[p['symbol'] for p in pend_1]} (signal date={target_date_5y})"
     )
     return rebalance_results
 
@@ -858,11 +856,10 @@ def run_morning_mc_entry_evaluation() -> dict:
     on Account 1 (5Y) and Account 2 (10Y) during the 09:15 - 10:45 IST morning window.
     """
     pend_syms: Set[str] = set()
-    for acc in (dual_engine.account_1, dual_engine.account_2):
-        acc.mgr.sync_state_from_disk()
-        for p in acc.mgr.state.get("pending_mc_entries", []):
-            if isinstance(p, dict) and p.get("symbol"):
-                pend_syms.add(p["symbol"])
+    dual_engine.account_1.mgr.sync_state_from_disk()
+    for p in dual_engine.account_1.mgr.state.get("pending_mc_entries", []):
+        if isinstance(p, dict) and p.get("symbol"):
+            pend_syms.add(p["symbol"])
 
     if not pend_syms:
         return {"account_1": [], "account_2": []}
@@ -900,8 +897,7 @@ def run_morning_mc_entry_evaluation() -> dict:
     }
     if live_tradable_prices:
         ts_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-        for acc in (dual_engine.account_1, dual_engine.account_2):
-            acc.mgr.state["last_live_data_ts"] = ts_str
+        dual_engine.account_1.mgr.state["last_live_data_ts"] = ts_str
 
     live_5m = _fetch_today_5m_bars(pend_syms)
     fills = dual_engine.execute_morning_mc_entries(
