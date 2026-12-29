@@ -27,7 +27,7 @@ Daily OHLCV + Macro Data (Fyers / Yahoo Fallback)
 │      - Bear: 50% cash reserve, max 1 pick/day          │
 │    • Dynamic Minimax Position Sizing (vol & corr aware)│
 │    • Stop-Loss: min(4.0%, Nearest Causal Pivot − 0.5%) │
-│      clamped to [1.5%, 4.0%]                           │
+│      bounded [1.5%, 4.0%] stop (clamped min/max risk)  │
 │    • Target 1: +8.5% (book 50%, ratchet stop to +1.0%  │
 │      Break-Even + dynamic trailing on remaining 50%)   │
 │    • Strict 5-trading-day holding horizon              │
@@ -57,6 +57,8 @@ All results are **net of NSE statutory delivery charges, brokerage, and 5 bps sl
 | **Tighter Pivot Support SL (≤4.0%) / 8.5% T1** | **Nifty LargeMidcap 250** | ₹42,78,163 | +48.33% | 2.06 | 12.45% | **1.72%** | 1.4% | 3.88 | **1.92** |
 | **Tighter Pivot Support SL (≤4.0%) / 8.5% T1** | **Full 691 Universe** | **₹72,19,519** | **+70.95%** | **2.48** | **11.96%** | 2.14% | **1.2%** | **5.93** | 1.81 |
 
+> **Notes:** `Rf = 6.5%` is the India 10Y G-Sec risk-free rate used for Sharpe calculation. **Clamped SL** = bounded `[1.5%, 4.0%]` stop (never tighter than `1.5%` noise floor, never wider than `4.0%` max risk cap).
+
 ---
 
 ## Repository Structure
@@ -75,42 +77,82 @@ All results are **net of NSE statutory delivery charges, brokerage, and 5 bps sl
 
 ---
 
-## Quick Start
+## Daily Sequential Pipeline & Orchestrator
 
-### 1. Environment Setup
+**`live-market-trading/live_data.py` is the single master orchestrator** for the entire trading day. Once started before market open, it automatically drives every stage in sequence:
+
+| Time (IST) | Stage | What Runs Automatically |
+| :--- | :--- | :--- |
+| **09:00** | **Startup** | Start `live_data.py` (master orchestrator), `dashboard_server.py` (telemetry API/WS on port `8765`), and `frontend` UI. |
+| **09:15 – 10:45** | **Stage-1 Morning Entry MC** | Every 5 minutes, `live_data.py` fetches live 5m bars for `pending_mc_entries` and runs Entry MC (`10k`). Buys trigger on 2-bar streak (`LTP ≤ P_wait`), momentum + RVOL, or the `10:45` hard deadline. |
+| **09:15 – 15:30** | **Intraday Watchdog** | Continuous WebSocket ticks monitor all active holdings for Stop-Loss (`≤4.0%` pivot support), Target 1 (`+8.5%` 50% partial exit + `+1.0%` Break-Even ratchet), and trailing stops. |
+| **14:50** | **Inference + Stage-2 Exit MC + Rebalance** | `live_data.py` triggers `Executables/run_live_inference.py` (if today's predictions aren't cached yet), runs Stage-2 Exit MC (`10k`) on held slots, liquidates Day-5 expiring positions, and queues next morning's `pending_mc_entries`. |
+| **15:35** | **Daily Audit + Sheet Sync** | `live_data.py` records the daily NAV/P&L summary to `paper_trading_daily_summary_account_1_5y.csv` and auto-runs `Executables/sync_results_to_gsheet.py`. |
+| **15:45+** | **EOD Parquet Update** | `live_data.py` runs `update_all_parquet_data()` (`Data/historical_data/historical_data_scraper.py`) to update all 704 daily OHLCV parquets with today's close for the next session. |
+
+---
+
+## Setup Guide (macOS & Windows)
+
+### Prerequisites
+- **Python 3.11**
+- **Node.js 18+** & `npm` (for the React dashboard)
+- **Fyers API v3** credentials configured in `.env` and `access_token.env` in the repository root.
+
+### macOS / Linux
 ```bash
+# 1. Create and activate virtual environment
 python3.11 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-```
 
-Configure Fyers API credentials in `.env` / `access_token.env`.
+# 2. Install frontend dependencies
+cd frontend && npm install && cd ..
 
-### 2. Update Daily Data & Run Forward Inference
-```bash
-PYTHONPATH=. ./venv/bin/python Data/historical_data/historical_data_scraper.py
-PYTHONPATH=. ./venv/bin/python Executables/run_live_inference.py
-```
-
-### 3. Run Backtest
-```bash
-PYTHONPATH=. ./venv/bin/python utility/backtest/engine.py
-```
-
-### 4. Start Live Paper-Trading Engine & Dashboard
-```bash
-# Terminal 1: Live market data & execution scheduler
+# 3. Start the live orchestrator, dashboard server, and UI (3 terminals)
+# Terminal 1 — Master Daily Orchestrator
 PYTHONPATH=. ./venv/bin/python -m live-market-trading.live_data
 
-# Terminal 2: Telemetry & WebSocket API server (port 8765)
+# Terminal 2 — Dashboard Telemetry & WebSocket Server (port 8765)
 PYTHONPATH=. ./venv/bin/python -m utility.paper_trade.dashboard_server
 
-# Terminal 3: React Frontend
-cd frontend && npm install && npm run dev
+# Terminal 3 — React Frontend
+cd frontend && npm run dev
 ```
 
-### 5. Run Tests
+### Windows (PowerShell)
+```powershell
+# 1. Create and activate virtual environment
+py -3.11 -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# 2. Install frontend dependencies
+cd frontend; npm install; cd ..
+
+# 3. Start the live orchestrator, dashboard server, and UI (3 terminals)
+# Terminal 1 — Master Daily Orchestrator
+$env:PYTHONPATH="."; .\venv\Scripts\python.exe -m live-market-trading.live_data
+
+# Terminal 2 — Dashboard Telemetry & WebSocket Server (port 8765)
+$env:PYTHONPATH="."; .\venv\Scripts\python.exe -m utility.paper_trade.dashboard_server
+
+# Terminal 3 — React Frontend
+cd frontend; npm run dev
+```
+
+### Manual / Standalone Commands
 ```bash
+# Refresh EOD daily OHLCV parquets manually
+PYTHONPATH=. ./venv/bin/python Data/historical_data/historical_data_scraper.py
+
+# Run forward TFT inference + intraday 5m prep + Google Sheet sync manually
+PYTHONPATH=. ./venv/bin/python Executables/run_live_inference.py
+
+# Run full Backtrader OOS simulation
+PYTHONPATH=. ./venv/bin/python utility/backtest/engine.py
+
+# Run test suite & frontend production build
 PYTHONPATH=. ./venv/bin/pytest tests/
 cd frontend && npm run build
 ```
