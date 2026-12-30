@@ -937,8 +937,7 @@ async def handle_state(request):
             "symbol_charts": charts,
             "market_indices": get_market_indices(state),
             "account_1": build_account_bundle(1),
-            "account_2": build_account_bundle(2),
-            "dual_comparison": load_dual_summary(),
+            "dual_comparison": [],
         },
         headers={"Access-Control-Allow-Origin": "*"},
     )
@@ -949,18 +948,11 @@ async def handle_account_1(request):
     return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
 
 
-async def handle_account_2(request):
-    data = build_account_bundle(2)
-    return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
-
-
 async def handle_dual_summary(request):
-    paper_dual = load_dual_summary(PAPER_DUAL_DAILY_PATH) if os.path.exists(PAPER_DUAL_DAILY_PATH) else []
     data = {
-        "dual_comparison": load_dual_summary(),
-        "paper_dual_daily": paper_dual,
+        "dual_comparison": [],
+        "paper_dual_daily": [],
         "account_1": build_account_bundle(1),
-        "account_2": build_account_bundle(2),
     }
     return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
 
@@ -1247,7 +1239,6 @@ async def init_app():
     app.router.add_get("/api/equity-curve", handle_equity_curve)
     app.router.add_get("/api/state", handle_state)
     app.router.add_get("/api/account/1", handle_account_1)
-    app.router.add_get("/api/account/2", handle_account_2)
     app.router.add_get("/api/dual-summary", handle_dual_summary)
     app.router.add_get("/api/symbol-chart", handle_symbol_chart)
     app.router.add_get("/api/orders", handle_orders)
