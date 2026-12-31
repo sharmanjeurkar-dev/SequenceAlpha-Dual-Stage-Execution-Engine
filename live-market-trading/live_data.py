@@ -139,7 +139,6 @@ def onmessage(message):
     if any_pkt_updated and (now - _last_tick_eval_time >= TICK_EVAL_INTERVAL_SEC):
         _last_tick_eval_time = now
         dual_engine.account_1.mgr.state["live_quotes"] = dict(live_pool_bar)
-        dual_engine.account_2.mgr.state["live_quotes"] = dict(live_pool_bar)
         portfolio.state["live_quotes"] = dict(live_pool_bar)
         current_prices = get_live_prices_snapshot()
         actions = dual_engine.process_intraday_market_ticks(current_prices=current_prices)
@@ -253,7 +252,6 @@ def _start_rest_quote_watchdog() -> None:
                     quotes = fetch_live_quotes_for_symbols(target_syms)
                     if quotes and not _shutdown_event.is_set():
                         dual_engine.account_1.mgr.state["live_quotes"] = dict(live_pool_bar)
-                        dual_engine.account_2.mgr.state["live_quotes"] = dict(live_pool_bar)
                         portfolio.state["live_quotes"] = dict(live_pool_bar)
                         current_prices = get_live_prices_snapshot()
                         actions = dual_engine.process_intraday_market_ticks(current_prices=current_prices)
